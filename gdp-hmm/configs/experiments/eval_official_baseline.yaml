@@ -1,0 +1,8 @@
+# Sanity check of the whole pipeline: run the ORGANIZERS' pretrained MedNeXt through our test.py and
+# compare with their reported numbers. Copy the values below from the baseline's config_files/*.yaml
+# (model_params, act_sig -> head.act_sigmoid, scale_out -> head.scale_out, loader_params -> data).
+#   python test.py --config configs/experiments/eval_official_baseline.yaml --ckpt /path/to/their_weights.pth
+_base_: [../base.yaml, ../data/gdp_hmm.yaml, ../models/mednext.yaml]
+model: {params: {model_id: B, kernel_size: 3}}      # <- check
+head: {act_sigmoid: true, scale_out: 10.0}          # <- check
+train: {amp: none}

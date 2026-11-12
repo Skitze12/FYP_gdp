@@ -1,0 +1,14 @@
+{
+ "version": 1,
+ "crop": [
+  128,
+  128,
+  208
+ ],
+ "dose_div": 10.0,
+ "down_hu": -1000.0,
+ "up_hu": 1000.0,
+ "denom_hu": 500.0,
+ "ct_pad_hu": -1000.0,
+ "source_csv": "meta_files/meta_data_local.csv"
+}

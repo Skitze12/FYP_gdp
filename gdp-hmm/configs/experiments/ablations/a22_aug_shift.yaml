@@ -1,0 +1,6 @@
+# a22_aug_shift: training augmentation: random translation of up to 8 voxels along z, y and x
+# why: the cache has no augmentation (the original loader had rotation, zoom and shifts); a translation is geometrically safe for the beam channels
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  augment: {shift: 8}

@@ -1,0 +1,5 @@
+# a11_head_scale9: sigmoid scale 9 instead of 10
+# why: low priority: the EDA shows the cap hardly changes saturation
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+head: {scale_out: 9.0}

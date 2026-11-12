@@ -1,0 +1,3 @@
+model:
+  name: cascade3d
+  params: {coarse_factor: 2, coarse_channels: 16, coarse_depth: 3, fine_channels: 16, fine_depth: 4}

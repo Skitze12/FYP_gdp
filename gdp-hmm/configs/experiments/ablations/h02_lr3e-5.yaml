@@ -1,0 +1,5 @@
+# h02_lr3e-5: learning rate 3e-5
+# why: learning rate
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train: {lr: 3.0e-05}

@@ -1,0 +1,21 @@
+[scope] 263 plans / 112 patients through the project dataset (valid 148, train 115); 0 failed; raw pass 242 plans; test untouched: True.
+[reference scores (valid, project metric)] zero 26.1 [24.5, 27.7]; template 12.0 [11.2, 12.9]; dist_curve 8.2 [7.6, 8.8] Gy (patient-bootstrap 95% CI).
+[noise floor] another plan of the same patient scores 3.22 Gy -> the technique-dependent part of the dose; models must use beam / technique inputs to go below it.
+[feature signal] gradient-boosting importance: beam_plate + technique 10.1, distance to PTV 5.0, position vs isocenter 1.0, prescription + site 0.8, body depth + CT 0.4, OAR code 0.4 Gy.
+[normalisation] beam_plate scale VMAT/IMRT = 10.0x; coefficient of variation raw 0.89 vs divided by n_angles 0.32. Other channels far from O(1): ['optptv', 'ptv', 'oar', 'beam'].
+[normalisation] prompt = one z-periodic channel with raw values (cohort id up to 4 in dev data, 5 in test) and a constant n_ptv.
+[targets] configured scale_out 10; 3 of 2875 plans exceed it; 1.2 x max Rx -> 9; hot-spot plans (> 1.2 Rx): 19, cohorts {2: 13, 3: 4, 1: 2}; the loader's clip is a no-op unless clip_max_rel_rx is set.
+[crop] current crop 96x128x144: HaN floor mean 0.68 / p90 1.85 / max 7.7 Gy, region cut 6%, Lung floor mean 0.20 / p90 0.55 / max 1.0 Gy, region cut 3%; covering sizes {'HaN': (144, 144, 240), 'Lung': (112, 144, 208)}.
+[evaluation path] crop -> cropped2ori alignment verified on 6 validation plans.
+[augmentation] PTV volume in training = 0.85x-2.47x (median 1.40x); validation 1x.
+[shift] largest patient-level train vs valid difference: HaN ptv_high_vox (KS 0.32; medians 1.31e+04 vs 1.86e+04).
+[structures] loader ignores 14.0 of 32.7 masks per plan; OAR-code identity explains 34% of in-OAR dose variance.
+[speed] valid_plain_s: 2.0s/plan, train_aug_s: 15.0s/plan.
+[GPU] 96x128x144 b1: 4.0 GB, 39.48s/step; 96x128x144 b2: 4.9 GB, 105.03s/step; 96x160x192 b1: 6.6 GB, 110.84s/step; 96x160x192 b2: 8.0 GB, 262.94s/step; 128x112x208 b1: 6.7 GB, 109.10s/step; 128x112x208 b2: 8.1 GB, 267.17s/step; 128x128x208 b1: 7.7 GB, 135.39s/step; 128x128x208 b2: 9.3 GB, 291.52s/step; 128x144x224 b1: 9.2 GB, 174.90s/step; 128x144x224 b2: 11.2 GB, 414.74s/step.
+
+FIX LIST
+[pre-flight WARN] prompt entry 'n_ptv' carries information: feed metadata `num_PTV` instead, or drop the entry
+[head] scale_out 10 is below 3 plan maxima; use ~9 and treat the hot-spot plans explicitly (clip train labels, robust loss, or exclude).
+[crop] current crop loses HaN 0.68 Gy, Lung 0.20 Gy on average: decide between a larger crop ({'HaN': (144, 144, 240), 'Lung': (112, 144, 208)}) and sliding-window inference using the memory table.
+[speed] 15.0 s per plan: cache preprocessed crops (compact dtypes) before any hyperparameter search.
+[normalisation] add config flags before the ablations: beam_norm (none | per_angle | p99), ptv_channel_scale, prompt_mode (tiled | vector).

@@ -1,0 +1,2 @@
+_base_: [../base.yaml, ../data/gdp_hmm.yaml, ../models/swin_unetr.yaml]
+train: {batch_size: 1, accum_steps: 2}

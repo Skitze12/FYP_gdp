@@ -1,0 +1,5 @@
+# a09_head_mask: output multiplied by the body mask
+# why: 61% of the crop is outside the body where the target is exactly 0
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+head: {mask_output: true}

@@ -1,0 +1,9 @@
+feature,expected value,evidence in this notebook
+distance to PTV levels (signed),high,"Spearman(dose, dist) median -0.77; curve alone removes 68% of the zero-predictor error"
+distance to body surface / depth,medium,"Spearman(dose, depth) median 0.11"
+prescription-scaled prior map,high,template predictor above (relative dose x Rx); also makes the target scale-free
+coordinates relative to isocenter,medium,crops are isocenter-centred and the mean map is compact (§5): position is informative
+radiological depth along beams,high?,not computable here without beam angles per voxel/ spacing; needs the ray-tracing implementation
+PTV/OAR overlap channels,medium,1.9% of OAR voxels lie inside a PTV; 4.6% are covered by >1 OAR
+per-case normalised beam_plate,medium,VMAT/IMRT scale ratio 9.98
+FiLM instead of the z-periodic prompt channel,cheap,prompt = 1 of 8 channels with a period-4 z pattern and raw values (cohort up to 5); constant entries: ['n_ptv']

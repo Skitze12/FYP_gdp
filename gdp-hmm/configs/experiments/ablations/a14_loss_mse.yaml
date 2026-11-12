@@ -1,0 +1,6 @@
+# a14_loss_mse: plain L2 (MSE) instead of L1
+# why: reference arm: the metric is MAE, so L1 should win; MSE chases hot spots and the mean. Magnitudes differ (errors are in dose/10 units), so the learning rate may not suit it
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- {name: mse, weight: 1.0}

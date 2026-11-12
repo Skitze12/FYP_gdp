@@ -1,0 +1,5 @@
+# d02_train_frac_50: 50% of the training patients (per site, fixed subset)
+# why: second learning-curve point
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {train_frac: 0.5}

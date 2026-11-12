@@ -1,0 +1,5 @@
+# a17_oar_binary: OAR channel = 1 inside any optimised OAR, else 0
+# why: the baseline writes the organ index as an intensity (HaN 1-30, lung 10-19, so the same value means different organs); Top3 merged the masks; asks whether organ identity helps
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {oar_mode: binary}

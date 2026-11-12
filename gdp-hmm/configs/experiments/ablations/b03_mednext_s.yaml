@@ -1,0 +1,7 @@
+# b03_mednext_s: MedNeXt-S (the organizers' backbone); needs nnunet_mednext installed
+# why: the official baseline architecture
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  name: mednext
+  params: {model_id: S, kernel_size: 3, deep_supervision: false}

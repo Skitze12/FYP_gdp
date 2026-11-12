@@ -1,0 +1,6 @@
+# a23_aug_shift_noise: translation plus Gaussian noise on the CT (std 0.02 = about 10 HU)
+# why: tests whether the noise adds anything on top of a22; compare with a22_aug_shift
+# compare with: a22_aug_shift (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  augment: {shift: 8, ct_noise: 0.02}

@@ -1,0 +1,6 @@
+# b09_norm_none: no normalisation layers (convolutions get a bias)
+# why: diagnostic: tests whether per-sample normalisation removes absolute dose-level information (prescription is carried by the PTV channel values); may train slowly or unstably
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {norm: none}

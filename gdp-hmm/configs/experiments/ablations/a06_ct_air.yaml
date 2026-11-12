@@ -1,0 +1,5 @@
+# a06_ct_air: CT border added by padding = air (-1000 HU) instead of 0
+# why: ~20% of the head-and-neck crop is padding; the baseline fills it with 0 (tissue-like), which also leaks the field of view
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {ct_pad: air}

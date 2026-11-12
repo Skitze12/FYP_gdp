@@ -1,0 +1,5 @@
+# h03_wd1e-4: weight decay 1e-4 (baseline 1e-5)
+# why: regularisation
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train: {weight_decay: 0.0001}

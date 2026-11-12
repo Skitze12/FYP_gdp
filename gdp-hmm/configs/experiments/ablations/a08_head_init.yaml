@@ -1,0 +1,5 @@
+# a08_head_init: bias init so the initial output equals the mean target over the crop (0.34)
+# why: sigmoid x 10 starts at ~5 (50 Gy) everywhere; the overfit run still predicted ~20 Gy outside the scored region after 300 steps
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+head: {init_output_mean: 0.34}

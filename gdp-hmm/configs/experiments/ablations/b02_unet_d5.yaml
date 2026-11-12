@@ -1,0 +1,6 @@
+# b02_unet_d5: U-Net with depth 5
+# why: larger receptive field
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {depth: 5}

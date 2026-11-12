@@ -1,0 +1,8 @@
+# a15_loss_smooth_l1: smooth L1 (beta 0.1 = 1 Gy)
+# why: L1 with a quadratic zone around zero error; only matters if L1's constant gradient makes the late epochs noisy
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- name: smooth_l1
+  weight: 1.0
+  params: {beta: 0.1}

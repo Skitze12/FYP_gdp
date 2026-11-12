@@ -1,0 +1,2 @@
+_base_: [unet3d_l1.yaml]
+model: {params: {base_channels: 32}}

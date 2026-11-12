@@ -1,0 +1,6 @@
+# d04_sites_lung: train and validate on lung plans only
+# why: same for lung; only the validation plans of this site are scored
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  sites: [lung]

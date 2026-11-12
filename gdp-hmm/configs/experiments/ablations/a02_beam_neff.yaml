@@ -1,0 +1,5 @@
+# a02_beam_neff: beam_plate divided by the number of summed beams (n_angles, halved for VMAT)
+# why: same idea as a01 using metadata instead of the data; expect a result close to a01
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {beam_norm: n_eff}

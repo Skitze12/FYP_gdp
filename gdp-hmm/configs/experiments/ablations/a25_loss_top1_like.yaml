@@ -1,0 +1,9 @@
+# a25_loss_top1_like: the top solution's full HybridDoseLoss: dose-weighted L1 + body L1 + structure moments + dual gradient
+# why: ported from its train script; the gradient terms depend on the dose units, so read the printed loss parts of the first epoch. Compare with baseline0 (it changes four things at once; a24 isolates the moment term)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- {name: dose_weighted_l1, weight: 1.0}
+- {name: body_l1, weight: 1.0}
+- {name: structure_moment, weight: 0.1}
+- {name: dual_gradient, weight: 1.0}

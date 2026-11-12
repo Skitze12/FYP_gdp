@@ -1,0 +1,6 @@
+# a21_ptv_dist: extra input channel: signed distance to the PTV (9 channels)
+# why: the EDA found the distance to the PTV to be the strongest simple predictor of dose; the U-Net can learn it, but handing it over may speed up and sharpen the fit. Needs `python scripts/add_dist_channel.py` first
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  extra_channels: [dist_ptv]

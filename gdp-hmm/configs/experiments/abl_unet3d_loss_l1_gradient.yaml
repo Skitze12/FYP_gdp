@@ -1,0 +1,4 @@
+_base_: [unet3d_l1.yaml]
+loss:
+  - {name: l1, weight: 1.0}
+  - {name: gradient, weight: 0.1}

@@ -1,0 +1,5 @@
+# a18_ct_density: extra channel: relative mass density computed from the CT (9 input channels)
+# why: Top2 used mass density; it is a monotonic remap of the CT, so expect a small effect. The HU->density knots in cached.py are generic, not Top2's table
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {ct_density: true}

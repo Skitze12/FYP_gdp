@@ -1,0 +1,9 @@
+# Fake data for smoke tests / debugging the engine without the 47 GB dataset.
+data:
+  name: synthetic
+  n_train: 8
+  n_val: 4
+  size: [16, 16, 16]
+  in_channels: 4
+  dose_div_factor: 10
+  num_workers: 0

@@ -1,0 +1,30 @@
+# GDP-HMM project requirements.
+#
+# 1) Install PyTorch FIRST, from https://pytorch.org (pick Windows / Pip / the CUDA version that matches your driver).
+#    It is deliberately NOT listed here: a plain `pip install torch` can give you a CPU-only build.
+# 2) Then:  pip install -r requirements.txt
+#
+# No versions are pinned on purpose (they depend on your Python and CUDA). Once everything runs, freeze what works:
+#    pip freeze > requirements.lock.txt
+
+# --- needed to train / evaluate / run the ablations
+numpy
+pandas
+scipy
+pyyaml
+tensorboard            # training curves (runs/<exp>/tb)
+huggingface_hub        # dataset / top-solution downloads
+
+# --- needed at import time or for some models
+monai                  # Swin UNETR arm (b04) and the original MONAI data loader (verify_against_baseline)
+pytest                 # tests/ smoke tests
+
+# --- notebooks / EDA (optional)
+jupyter
+ipykernel
+matplotlib
+scikit-learn
+
+# --- MedNeXt arm (b03) is NOT a pip package name; install it from the baseline repo:
+#    pip install -e third_party/gdp_hmm_baseline/mednext
+#    (if that folder has no setup.py:  pip install git+https://github.com/MIC-DKFZ/MedNeXt)

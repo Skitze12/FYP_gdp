@@ -1,0 +1,6 @@
+# b01_unet_w32: U-Net with 32 base channels (about 4x parameters)
+# why: capacity
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {base_channels: 32}

@@ -1,0 +1,9 @@
+# w01_crop160: crop 160x160x224 (1.7x the voxels), batch 1 x accumulation 2
+# why: the 128x128x208 crop loses little dose (0.014 / 0.046 Gy floor), so this tests context, not truncation; the batch change keeps the effective batch at 2 and is part of the arm
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  cache_dir: cache/c160x160x224
+  in_size: [160, 160, 224]
+  out_size: [160, 160, 224]
+train: {batch_size: 1, accum_steps: 2}

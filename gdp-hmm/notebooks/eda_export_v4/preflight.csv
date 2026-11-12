@@ -1,0 +1,16 @@
+check,status,detail,fix
+torch + project modules import,PASS,"torch True, src True, models True",
+cfg.data has with_aug,PASS,"data keys: ['CatStructures', 'clip_max_rel_rx', 'csv_root', 'debug_n', 'denom_norm_HU', 'dose_div_factor', 'down_HU', 'exclude_ids', 'in_size', 'name', 'norm_oar', 'num_workers', 'out_size', 'pat_obj_dict', 'return_structure_stack",
+project config maps test -> the real 'test' split,PASS,"configs say splits = {'train': 'train', 'valid': 'valid', 'test': 'test'}",
+cfg.data lists clip_max_rel_rx (discoverability only),PASS,dataset.py reads it with a default of None,
+dataset 'train' builds,PASS,2727 plans,
+dataset 'valid' builds,PASS,148 plans,
+known corrupted plan(s) excluded from the training list,PASS,still listed: [],
+sample carries no unused structure stacks,PASS,0 MB of oar/ptv/optptv stacks next to 57 MB of input per sample,
+one sample loads quickly,PASS,1.3s for the first valid sample (aug off),
+input has the expected 8 channels,PASS,"data shape (8, 96, 128, 144)",
+prompt entry 'n_ptv' carries information,WARN,"n_ptv = 3 for this sample (the loader pads the PTV list to three levels, so it is 3 for every plan)","feed metadata `num_PTV` instead, or drop the entry"
+clip_max_rel_rx is NOT applied to validation labels,PASS,HN-HMR-009+S29Ag+MOS_41448: max label 11.81 with clip_max_rel_rx=1.2 vs 11.81 unclipped (cap would be 8.40),
+voxel spacing axis order resolved,PASS,"stored size (124, 103, 169) vs array shape (124, 103, 169); spacing (2.5, 2.5, 2.0) -> per-array-axis mm [2.5, 2.5, 2.0]",
+CUDA GPU available,PASS,"Quadro P520, 4 GB",
+bf16 supported by the GPU,PASS,cfg.train.amp = bf16,

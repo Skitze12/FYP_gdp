@@ -1,0 +1,5 @@
+# h06_adam_no_wd: Adam without weight decay instead of AdamW (1e-5)
+# why: the top solution's optimiser
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train: {optimizer: adam, weight_decay: 0.0}

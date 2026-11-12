@@ -1,0 +1,6 @@
+# d03_sites_han: train and validate on head-and-neck plans only
+# why: joint vs per-site: compare with baseline0 on the same head-and-neck plans (compare does that automatically)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data:
+  sites: [han]

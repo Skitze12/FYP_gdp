@@ -1,0 +1,3 @@
+model:
+  name: unet3d
+  params: {base_channels: 16, depth: 4, norm: instance, dropout: 0.0}

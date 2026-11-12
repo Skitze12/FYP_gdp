@@ -1,0 +1,7 @@
+feature_group,delta_dose_score_gy
+beam_plate + technique,9.446301269365733
+distance to PTV (+in-PTV flag),6.3142095264244915
+position vs isocenter,0.8214473895158007
+body depth + CT,0.3766022456017695
+prescription + site,0.3401142144307426
+OAR code,0.2172826088121053

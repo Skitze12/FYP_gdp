@@ -1,0 +1,2 @@
+# the organizers' baseline backbone, re-trained in our pipeline
+_base_: [../base.yaml, ../data/gdp_hmm.yaml, ../models/mednext.yaml]

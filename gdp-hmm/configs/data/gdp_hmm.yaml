@@ -1,0 +1,20 @@
+data:
+  name: gdp_hmm
+  csv_root: meta_files/meta_data_local.csv     # produced by scripts/prepare_data.py
+  scale_dose_dict: meta_files/PTV_DICT.json
+  pat_obj_dict: meta_files/Pat_Obj_DICT.json
+  splits: {train: train, valid: valid, test: test}   # our phase -> value of the csv `dev_split` column
+  exclude_ids: ["0522c0009+9Ag+MOS_29166"]    # drop this line if you re-extracted the file
+  clip_max_rel_rx: null
+  return_structure_stacks: false
+  down_HU: -1000
+  up_HU: 1000
+  denom_norm_HU: 500
+  in_size: [96, 128, 144]
+  out_size: [96, 128, 144]
+  norm_oar: true
+  CatStructures: false
+  dose_div_factor: 10
+  with_aug: true
+  num_workers: 4
+  debug_n: null

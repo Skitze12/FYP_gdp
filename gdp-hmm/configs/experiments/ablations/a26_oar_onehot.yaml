@@ -1,0 +1,5 @@
+# a26_oar_onehot: one 0/1 channel per OAR index 1-30 instead of one ordinal channel (7 + 30 = 37 input channels)
+# why: the top solution's input has a few dozen structure channels (its body mask is channel 38); the ordinal code treats organs as ordered intensities. Built on the GPU from oar_idx; overlapping OARs are lost in the cache (one index per voxel)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {oar_mode: onehot}

@@ -1,0 +1,5 @@
+# a03_ptv_scale: PTV channels divided by 7.2 (max prescription / 10)
+# why: PTV channels reach 7 while CT lives in [-2, 2] and masks in [0, 1]
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {ptv_channel_scale: 7.2}

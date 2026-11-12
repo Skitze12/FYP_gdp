@@ -1,0 +1,5 @@
+# a01_beam_p99: beam_plate divided by its own 99th percentile
+# why: beam scale is ~10x larger for VMAT than IMRT; beam+technique is the strongest feature group (~10 Gy in the importance test)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {beam_norm: p99}

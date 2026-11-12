@@ -1,0 +1,4 @@
+_base_: [unet3d_l1.yaml]
+loss:
+  - {name: weighted_l1, weight: 1.0, params: {alpha: 2.0}}
+  - {name: structure_mean, weight: 0.2}

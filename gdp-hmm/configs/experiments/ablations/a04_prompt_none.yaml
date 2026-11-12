@@ -1,0 +1,5 @@
+# a04_prompt_none: remove the z-periodic prompt channel (7 input channels)
+# why: the prompt is 4 raw numbers tiled along z (period 4) with raw cohort ids; site / technique may be inferable from the other channels
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {prompt_mode: none}

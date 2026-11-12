@@ -1,0 +1,13 @@
+# b04_swin_unetr: Swin UNETR (needs monai), batch 1 x accumulation 2
+# why: transformer encoder
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  name: swin_unetr
+  params:
+    feature_size: 24
+    img_size: [128, 128, 208]
+    depths: [2, 2, 2, 2]
+    num_heads: [3, 6, 12, 24]
+    use_checkpoint: true
+train: {batch_size: 1, accum_steps: 2}

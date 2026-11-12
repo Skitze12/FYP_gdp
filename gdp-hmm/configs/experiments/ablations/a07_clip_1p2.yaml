@@ -1,0 +1,5 @@
+# a07_clip_1p2: training labels clipped at 1.2 x prescription (validation untouched)
+# why: 19 of 2875 plans have maxima up to 1.7 x Rx (cohort 2); a few hot spots may distort L1 training
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {clip_max_rel_rx: 1.2}

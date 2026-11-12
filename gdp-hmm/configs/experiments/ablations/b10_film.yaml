@@ -1,0 +1,5 @@
+# b10_film: FiLM conditioning on technique and site (starts as the plain U-Net)
+# why: Top6 conditioned on the site / technique with embeddings; scale and shift per channel in the bottleneck and every decoder level
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model: {name: unet3d_film}

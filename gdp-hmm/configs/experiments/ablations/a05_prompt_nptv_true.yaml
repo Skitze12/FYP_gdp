@@ -1,0 +1,5 @@
+# a05_prompt_nptv_true: prompt carries the real number of PTV levels instead of a constant 3
+# why: the baseline's n_ptv entry is constant, so it carries no information
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {prompt_n_ptv: 'true'}

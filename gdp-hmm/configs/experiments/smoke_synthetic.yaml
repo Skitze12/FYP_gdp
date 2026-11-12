@@ -1,0 +1,4 @@
+_base_: [../base.yaml, ../data/synthetic.yaml, ../models/unet3d.yaml]
+device: cpu
+train: {epochs: 4, batch_size: 2, lr: 1.0e-3, amp: none, log_every: 1}
+model: {params: {base_channels: 4, depth: 2}}

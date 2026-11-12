@@ -1,0 +1,17 @@
+data:
+  name: gdp_hmm_cached
+  cache_dir: cache/c128x128x208
+  in_size: [128, 128, 208]       # must equal the cache crop
+  out_size: [128, 128, 208]
+  splits: {train: train, valid: valid, test: test}
+  dose_div_factor: 10
+  norm_oar: true
+  CatStructures: false
+  beam_norm: p99                 # none | p99 | n_eff
+  ptv_channel_scale: 1.0
+  prompt_mode: tiled             # tiled | none
+  prompt_n_ptv: const3           # const3 | true
+  clip_max_rel_rx: null          # applied to training labels only
+  exclude_ids: ["0522c0009+9Ag+MOS_29166"]
+  num_workers: 4
+  debug_n: null

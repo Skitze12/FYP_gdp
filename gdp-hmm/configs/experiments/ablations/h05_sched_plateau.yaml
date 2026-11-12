@@ -1,0 +1,6 @@
+# h05_sched_plateau: ReduceLROnPlateau (x0.75 after 3 validation epochs without improvement) instead of warm-up + cosine
+# why: the top solution's schedule. At 30 epochs the plateau schedule mostly stays at the initial learning rate while cosine decays to 1e-6, so a loss here may only mean 'too few epochs'; repeat it with 100+ epochs
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train:
+  scheduler: {name: plateau, factor: 0.75, patience: 3, threshold: 0.0001}

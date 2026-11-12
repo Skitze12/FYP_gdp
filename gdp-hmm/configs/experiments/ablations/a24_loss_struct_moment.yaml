@@ -1,0 +1,7 @@
+# a24_loss_struct_moment: L1 + structure-wise dose-moment loss (weight 0.1)
+# why: from the top solution's training script: for every PTV level, OAR and the body, match the mean and the mean square of the dose inside it (a DVH-like surrogate)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- {name: l1, weight: 1.0}
+- {name: structure_moment, weight: 0.1}

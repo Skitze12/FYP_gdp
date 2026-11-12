@@ -1,0 +1,6 @@
+# b08_norm_batch: BatchNorm (batch 2 x accumulation)
+# why: expect worse: 2 volumes per batch, 60% of voxels are background, and running statistics differ between training and evaluation; kept as the reference the literature argues against
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {norm: batch}

@@ -1,0 +1,5 @@
+# a10_head_init_mask: body mask + bias init to the in-body mean target (0.86)
+# why: removes the start-up offset and the outside-body errors together; run this first, split into a08 / a09 only if it helps
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+head: {mask_output: true, init_output_mean: 0.86}

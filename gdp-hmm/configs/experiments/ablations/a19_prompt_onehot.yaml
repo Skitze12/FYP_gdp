@@ -1,0 +1,5 @@
+# a19_prompt_onehot: prompt = 3 constant channels [isVMAT, HaN, Lung] (no cohort id, no n_ptv)
+# why: the baseline prompt is 4 raw numbers tiled along z with raw cohort ids; this keeps only technique and site and does not leak the cohort number
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {prompt_mode: onehot}

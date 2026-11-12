@@ -1,0 +1,11 @@
+# b05_cascade3d: coarse-to-fine cascade with a supervised coarse stage
+# why: global context first
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  name: cascade3d
+  params: {coarse_factor: 2, coarse_channels: 16, coarse_depth: 3, fine_channels: 16,
+    fine_depth: 4}
+loss:
+- {name: l1, weight: 1.0}
+- {name: l1, weight: 0.5, key: pred_coarse}

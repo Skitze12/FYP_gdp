@@ -1,0 +1,19 @@
+[data] 453 plans / 192 patients analysed, 0 failed to load, 0 with quality flags (tables below).
+[normalisation] channels far from O(1): ['optptv', 'ptv', 'oar', 'beam'] -> rescale (PTV channel by max Rx/10, beam_plate per case).
+[normalisation] beam_plate scale VMAT/IMRT = 9.98 (technique-dependent -> a source of institute shift).
+[normalisation] constant prompt component(s) ['n_ptv'] carry no information (n_ptv is always 3 because combine_ptv pads to 3 levels).
+[normalisation] prompt = 1 of 8 input channels with the 4 scalars tiled along z (period 4) and raw values (cohort up to 5): consider FiLM / one-hot conditioning.
+[crop] 259/453 plans lose >1% of the >5 Gy region outside the crop; mean truncation floor 0.473 Gy.
+[generalisation] patients in >1 split: 0; cohorts only outside train: [5].
+[generalisation] same-patient plans are 0.21x as different as plans of different patients -> split by patient.
+[generalisation] largest patient-level shift: HaN train vs valid: ptv_high_vox (KS 0.43); few patients, treat as a pointer.
+[loss] metric mask = 23% of the crop; 83% of baseline-style L1 error already inside it; magnitude-equalising weights {'mse': 0.51, 'weighted_l1': 0.68, 'gradient': 10.76, 'structure_mean_ptv': 0.16}.
+[activation] largest target 11.81 -> scale_out >= 12.5; 24.7% of non-zero voxels in the saturated sigmoid zone; baseline clip touches 0 voxels (inactive if 0); 62% of the crop is outside the body (mask the output).
+[structures] organ identity explains 40% of dose variance inside OAR voxels (binary union: 0%); 4.6% of OAR voxels are overlap-collapsed; 3 organs get different codes in HaN vs Lung; 14/40 listed OARs are derived constructs.
+[features] distance to PTV alone removes 68% of the zero-predictor dose-score error (dose score 8.76 Gy vs template 12.13).
+[evaluation] development splits used: ['train', 'valid']; reference predictors scored on 148 VALID crops from 64 patients; held-out test excluded: True.
+[target] baseline loader clip np.clip(dose/10, 0, 1.2*Rx_Gy) is a no-op (units bug); CLIP_REL = None; largest label maximum (body, inside crop) 11.81.
+[evaluation] full-volume-equivalent dose score (zero outside the crop): zero 25.37, template 11.84, dist_curve 8.35, dist_curve_vox 8.44, atlas_ptv 11.06 Gy.
+[noise floor] sibling-plan oracle dose score 3.23 Gy (same patient, other technique).
+[features] voxel-wise GBM 4.02 Gy vs distance curve 9.08 Gy; most important input group: beam_plate + technique.
+[augmentation] training augmentation changes the PTV volume the network sees to 0.66x-1.27x; validation sees 1x.

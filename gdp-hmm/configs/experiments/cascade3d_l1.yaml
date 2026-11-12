@@ -1,0 +1,4 @@
+_base_: [../base.yaml, ../data/gdp_hmm.yaml, ../models/cascade3d.yaml]
+loss:
+  - {name: l1, weight: 1.0}
+  - {name: l1, weight: 0.5, key: pred_coarse}     # deep supervision of the coarse stage

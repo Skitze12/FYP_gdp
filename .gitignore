@@ -1,0 +1,125 @@
+# =====================================================================================================
+# GDP-HMM project .gitignore
+# GitHub refuses any file over 100 MB (and warns above 50 MB). Everything big or machine-specific is
+# listed here: data, caches, checkpoints, run folders, downloaded solutions, environments.
+#
+# NOTE: folder patterns that start with "/" match only at the project root. That matters: a plain
+# "data/" would also hide the source package src/data/ (your dataset code).
+# =====================================================================================================
+
+# ------------------------------------------------------------------ Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ------------------------------------------------------------------ virtual environments
+venv/
+.venv/
+env/
+ENV/
+/.conda/
+
+# ------------------------------------------------------------------ editors and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ------------------------------------------------------------------ Jupyter
+.ipynb_checkpoints/
+# Executed notebooks carry their output (figures, tables) inside the file and can get large.
+# Strip it before committing:  pip install nbstripout  then  nbstripout --install
+
+# ------------------------------------------------------------------ data and caches (never commit)
+/cache/
+/data/
+/big/
+/raw/
+/gdp_hmm_raw/
+/gdp_hmm_cache/
+/dataset/
+/datasets/
+*.npz
+*.npy
+*.nii
+*.nii.gz
+*.mha
+*.mhd
+*.nrrd
+*.dcm
+*.h5
+*.hdf5
+*.mat
+*.pkl
+*.pickle
+*.feather
+
+# ------------------------------------------------------------------ training outputs
+/runs/
+/logs/
+/checkpoints/
+/ckpt/
+/weights/
+/lightning_logs/
+/wandb/
+/mlruns/
+/tb/
+/tensorboard/
+events.out.tfevents.*
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.log
+
+# ------------------------------------------------------------------ generated reports and figures
+/reports/
+/outputs/
+/figs/
+/figures/
+
+# ------------------------------------------------------------------ downloaded top solutions (large weights, other people's code)
+# Document where to download them in the README instead of committing them.
+/third_party/participants_solutions/
+# To keep the code but not the weights, delete the line above and rely on the weight patterns
+# (*.pt, *.pth, *.ckpt, *.safetensors) plus these:
+# /third_party/**/trained_model*/
+# /third_party/**/*.zip
+
+# ------------------------------------------------------------------ archives and downloads
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# ------------------------------------------------------------------ machine-specific files and secrets
+meta_files/meta_data_local.csv
+.env
+.env.*
+*.pem
+*.key
+.huggingface/
+.cache/
+token.txt
+
+# ------------------------------------------------------------------ keep these (override the rules above)
+!requirements.txt
+!**/.gitkeep

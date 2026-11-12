@@ -1,0 +1,7 @@
+# a13_loss_l1_grad: L1 + 1.0 x gradient loss
+# why: the gradient term is ~10x smaller than L1 for reference predictors; 1.0 is about 0.1 x the magnitude-equalising weight
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- {name: l1, weight: 1.0}
+- {name: gradient, weight: 1.0}

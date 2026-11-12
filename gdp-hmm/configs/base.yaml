@@ -1,0 +1,42 @@
+# Shared defaults. Everything here can be overridden by model / experiment configs or `--opts a.b=c`.
+seed: 42
+exp_name: null            # default = config file name
+output_root: runs
+device: cuda
+
+train:
+  epochs: 100
+  batch_size: 2
+  accum_steps: 1
+  lr: 1.0e-4
+  weight_decay: 1.0e-5
+  optimizer: adamw        # adamw | adam | sgd
+  betas: [0.9, 0.999]
+  scheduler:
+    name: cosine          # cosine | poly | constant
+    warmup_epochs: 1
+    min_lr: 1.0e-6
+  amp: bf16               # bf16 | fp16 | none   (bf16 needs an Ampere+ GPU; use fp16 otherwise)
+  grad_clip: 1.0
+  log_every: 20
+  limit_batches: null     # debugging
+  max_epochs_this_run: null   # stop after N epochs in this invocation (time-limited jobs); resume continues
+
+val:
+  every: 1
+  batch_size: 1
+  metric: dose_score      # monitored for best.pt
+  mode: min
+  metrics: [dose_score]   # add plan_quality once ported from evaluation.ipynb
+  limit_batches: null
+
+checkpoint:
+  save_every: 1
+
+# output activation of the baseline: pred = sigmoid(raw) * scale_out   (check the baseline yaml's act_sig / scale_out)
+head:
+  act_sigmoid: true
+  scale_out: 10.0
+
+loss:
+  - {name: l1, weight: 1.0}

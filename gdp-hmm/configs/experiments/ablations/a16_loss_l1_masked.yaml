@@ -1,0 +1,8 @@
+# a16_loss_l1_masked: L1 with the prediction multiplied by the body mask (Top1)
+# why: outside the body the target is 0, so this removes the ~61% 'free' error; expect almost the same training signal as a09 (mask in the head), run it only if cheap
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+loss:
+- name: l1
+  weight: 1.0
+  params: {masked: true}

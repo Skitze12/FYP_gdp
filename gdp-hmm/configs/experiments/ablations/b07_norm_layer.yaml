@@ -1,0 +1,6 @@
+# b07_norm_layer: GroupNorm with 1 group (layer norm over channels and voxels)
+# why: the extreme of group norm; keeps the relative strength of the channels within a sample
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {norm: layer}

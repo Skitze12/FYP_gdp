@@ -1,0 +1,5 @@
+# h04_accum4: gradient accumulation 4 (effective batch 8, a quarter of the optimizer steps)
+# why: the top solution accumulates 4 batches; at a fixed 30 epochs this also means 4x fewer updates, so read it together with the learning rate
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train: {accum_steps: 4}

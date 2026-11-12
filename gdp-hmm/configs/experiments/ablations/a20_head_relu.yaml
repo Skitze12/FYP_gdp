@@ -1,0 +1,5 @@
+# a20_head_relu: ReLU output instead of sigmoid x10 (Top2), with the a10 init and body mask; COMPARE WITH a10_head_init_mask
+# why: removes the 10x cap and the sigmoid saturation; the output starts at 0.86 so ReLU does not start dead
+# compare with: a10_head_init_mask (identical except for this change)
+_base_: [../baseline0.yaml]
+head: {act: relu, scale_out: 1.0, mask_output: true, init_output_mean: 0.86}

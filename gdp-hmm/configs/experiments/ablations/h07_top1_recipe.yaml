@@ -1,0 +1,11 @@
+# h07_top1_recipe: the top solution's whole training recipe: Adam, no weight decay, accumulation 4, fp16, plateau schedule, early stopping (patience 10)
+# why: changes six things at once, on purpose: it asks whether the recipe as a package beats baseline0; h04-h06 isolate the parts. Needs a GPU that supports fp16 (all do)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+train:
+  optimizer: adam
+  weight_decay: 0.0
+  accum_steps: 4
+  amp: fp16
+  scheduler: {name: plateau, factor: 0.75, patience: 3, threshold: 0.0001}
+  early_stopping: {patience: 10, min_delta: 0.0}

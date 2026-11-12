@@ -1,0 +1,6 @@
+# b06_norm_group: GroupNorm (8 groups) instead of InstanceNorm
+# why: what MedNeXt uses; statistics over several channels of one sample, so less per-channel noise than instance norm
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model:
+  params: {norm: group}

@@ -1,0 +1,5 @@
+# python test.py --config configs/experiments/eval_top1_template.yaml --ckpt none
+_base_: [../base.yaml, ../data/gdp_hmm.yaml]
+model: {name: top1_template, params: {weights: third_party/top_solutions/Top1_ID2695_Yasin/<weights file>}}
+head: {act_sigmoid: false, scale_out: 1.0}     # adapter returns activated dose in network units
+train: {amp: none}

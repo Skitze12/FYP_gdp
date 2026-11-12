@@ -1,0 +1,5 @@
+# b11_site_decoders: shared encoder, one decoder + head per site (HaN / lung)
+# why: Top3 used site-specific decoders; about 1.5x the parameters of the baseline
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+model: {name: unet3d_sitedec}

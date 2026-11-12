@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+runs/
+data/*
+!data/.gitkeep
+third_party/*
+!third_party/.gitkeep
+!third_party/README.md
+meta_files/meta_data_local.csv
+.pytest_cache/

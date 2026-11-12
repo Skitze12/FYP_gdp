@@ -1,0 +1,5 @@
+# d01_train_frac_25: 25% of the training patients (per site, fixed subset)
+# why: learning-curve point: is the model data-limited? the 100% point is baseline0; run the same number of epochs (fewer steps per epoch, so fewer updates in total)
+# compare with: baseline0 (identical except for this change)
+_base_: [../baseline0.yaml]
+data: {train_frac: 0.25}
