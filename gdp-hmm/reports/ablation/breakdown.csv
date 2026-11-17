@@ -1,0 +1,101 @@
+by,group,plans,patients,delta,ci_low,ci_high,arm
+site,HaN,72,25,-0.0648,-0.1524,0.0261,a12_loss_weighted
+site,Lung,73,38,-0.0418,-0.0734,-0.0068,a12_loss_weighted
+technique,IMRT,83,59,-0.0811,-0.1268,-0.0402,a12_loss_weighted
+technique,VMAT,62,62,-0.0204,-0.0658,0.0259,a12_loss_weighted
+cohort,cohort 1,52,24,-0.0656,-0.13,-0.0055,a12_loss_weighted
+cohort,cohort 2,48,23,-0.0678,-0.1217,-0.0157,a12_loss_weighted
+cohort,cohort 3,22,8,0.0545,-0.0542,0.1996,a12_loss_weighted
+cohort,cohort 4,23,8,-0.0636,-0.2239,0.1036,a12_loss_weighted
+site,HaN,72,25,0.2549,0.1613,0.3354,a13_loss_l1_grad
+site,Lung,73,38,0.2595,0.1949,0.3276,a13_loss_l1_grad
+technique,IMRT,83,59,0.2104,0.1509,0.2635,a13_loss_l1_grad
+technique,VMAT,62,62,0.2923,0.2361,0.3491,a13_loss_l1_grad
+cohort,cohort 1,52,24,0.1878,0.1133,0.2537,a13_loss_l1_grad
+cohort,cohort 2,48,23,0.2706,0.1768,0.3779,a13_loss_l1_grad
+cohort,cohort 3,22,8,0.3247,0.2071,0.4579,a13_loss_l1_grad
+cohort,cohort 4,23,8,0.3632,0.2811,0.4491,a13_loss_l1_grad
+site,HaN,72,25,0.2985,0.2205,0.369,a14_loss_mse
+site,Lung,73,38,0.2581,0.2036,0.3076,a14_loss_mse
+technique,IMRT,83,59,0.2452,0.1997,0.293,a14_loss_mse
+technique,VMAT,62,62,0.2958,0.2392,0.3565,a14_loss_mse
+cohort,cohort 1,52,24,0.2195,0.1557,0.2925,a14_loss_mse
+cohort,cohort 2,48,23,0.2996,0.2253,0.3684,a14_loss_mse
+cohort,cohort 3,22,8,0.3187,0.2259,0.4185,a14_loss_mse
+cohort,cohort 4,23,8,0.3201,0.2322,0.4229,a14_loss_mse
+site,HaN,72,25,-0.2757,-0.3556,-0.2009,a16_loss_l1_masked
+site,Lung,73,38,-0.1185,-0.1505,-0.0899,a16_loss_l1_masked
+technique,IMRT,83,59,-0.1744,-0.2208,-0.1286,a16_loss_l1_masked
+technique,VMAT,62,62,-0.1924,-0.2354,-0.1491,a16_loss_l1_masked
+cohort,cohort 1,52,24,-0.1474,-0.2193,-0.0897,a16_loss_l1_masked
+cohort,cohort 2,48,23,-0.1926,-0.2683,-0.136,a16_loss_l1_masked
+cohort,cohort 3,22,8,-0.1593,-0.2138,-0.1004,a16_loss_l1_masked
+cohort,cohort 4,23,8,-0.2687,-0.4242,-0.1501,a16_loss_l1_masked
+site,HaN,72,25,0.5656,0.4353,0.682,a24_loss_struct_moment
+site,Lung,73,38,0.4171,0.3427,0.4905,a24_loss_struct_moment
+technique,IMRT,83,59,0.4301,0.3649,0.5022,a24_loss_struct_moment
+technique,VMAT,62,62,0.5212,0.4335,0.6152,a24_loss_struct_moment
+cohort,cohort 1,52,24,0.4587,0.3652,0.567,a24_loss_struct_moment
+cohort,cohort 2,48,23,0.3584,0.271,0.4465,a24_loss_struct_moment
+cohort,cohort 3,22,8,0.7379,0.6118,0.8764,a24_loss_struct_moment
+cohort,cohort 4,23,8,0.6039,0.3601,0.789,a24_loss_struct_moment
+site,HaN,72,25,-0.2589,-0.3274,-0.1805,b01_unet_w32
+site,Lung,73,38,-0.1242,-0.1475,-0.1009,b01_unet_w32
+technique,IMRT,83,59,-0.1964,-0.2379,-0.1545,b01_unet_w32
+technique,VMAT,62,62,-0.1572,-0.1979,-0.1102,b01_unet_w32
+cohort,cohort 1,52,24,-0.1347,-0.1759,-0.0958,b01_unet_w32
+cohort,cohort 2,48,23,-0.1944,-0.2519,-0.1449,b01_unet_w32
+cohort,cohort 3,22,8,-0.2798,-0.3161,-0.2483,b01_unet_w32
+cohort,cohort 4,23,8,-0.1566,-0.2914,0.0577,b01_unet_w32
+site,HaN,72,25,-0.2857,-0.3865,-0.2021,b02_unet_d5
+site,Lung,73,38,-0.1456,-0.176,-0.114,b02_unet_d5
+technique,IMRT,83,59,-0.2057,-0.2595,-0.1621,b02_unet_d5
+technique,VMAT,62,62,-0.2032,-0.2591,-0.1575,b02_unet_d5
+cohort,cohort 1,52,24,-0.1709,-0.2296,-0.1277,b02_unet_d5
+cohort,cohort 2,48,23,-0.2019,-0.2853,-0.1321,b02_unet_d5
+cohort,cohort 3,22,8,-0.213,-0.2748,-0.1687,b02_unet_d5
+cohort,cohort 4,23,8,-0.2785,-0.4837,-0.1426,b02_unet_d5
+site,HaN,72,25,-0.1299,-0.2103,-0.0631,b05_cascade3d
+site,Lung,73,38,-0.0282,-0.0536,-0.0034,b05_cascade3d
+technique,IMRT,83,59,-0.06,-0.112,-0.0215,b05_cascade3d
+technique,VMAT,62,62,-0.0859,-0.1232,-0.0511,b05_cascade3d
+cohort,cohort 1,52,24,-0.0377,-0.0719,0.001,b05_cascade3d
+cohort,cohort 2,48,23,-0.0928,-0.1963,-0.0217,b05_cascade3d
+cohort,cohort 3,22,8,-0.0805,-0.1323,-0.0322,b05_cascade3d
+cohort,cohort 4,23,8,-0.0794,-0.1443,-0.0103,b05_cascade3d
+site,HaN,72,25,5.7375,5.4158,6.1684,d01_train_frac_25
+site,Lung,73,38,8.5669,8.0051,9.1227,d01_train_frac_25
+technique,IMRT,83,59,7.2664,6.7435,7.7532,d01_train_frac_25
+technique,VMAT,62,62,7.5043,7.0094,8.0644,d01_train_frac_25
+cohort,cohort 1,52,24,7.4308,6.9023,7.9781,d01_train_frac_25
+cohort,cohort 2,48,23,8.8931,7.935,9.8472,d01_train_frac_25
+cohort,cohort 3,22,8,5.4638,5.1895,5.7416,d01_train_frac_25
+cohort,cohort 4,23,8,5.2986,4.9943,5.6148,d01_train_frac_25
+site,HaN,72,25,2.0351,1.8882,2.1989,d02_train_frac_50
+site,Lung,73,38,2.8789,2.5892,3.1711,d02_train_frac_50
+technique,IMRT,83,59,2.4433,2.2374,2.6289,d02_train_frac_50
+technique,VMAT,62,62,2.5781,2.3701,2.7868,d02_train_frac_50
+cohort,cohort 1,52,24,2.2549,2.053,2.4527,d02_train_frac_50
+cohort,cohort 2,48,23,3.2237,2.8325,3.5862,d02_train_frac_50
+cohort,cohort 3,22,8,1.9912,1.7653,2.2009,d02_train_frac_50
+cohort,cohort 4,23,8,2.0108,1.8377,2.1849,d02_train_frac_50
+site,HaN,72,25,2.2239,1.9754,2.5089,d03_sites_han
+technique,IMRT,48,24,2.2159,1.9314,2.5551,d03_sites_han
+technique,VMAT,24,24,2.2731,2.0527,2.5889,d03_sites_han
+cohort,cohort 1,12,4,2.8694,2.0818,4.3822,d03_sites_han
+cohort,cohort 2,15,5,2.3975,1.8285,3.005,d03_sites_han
+cohort,cohort 3,22,8,2.0373,1.85,2.2088,d03_sites_han
+cohort,cohort 4,23,8,1.9793,1.7852,2.1637,d03_sites_han
+site,Lung,73,38,2.4058,2.1425,2.6624,d04_sites_lung
+technique,IMRT,35,35,2.4564,2.1938,2.7318,d04_sites_lung
+technique,VMAT,38,38,2.279,2.0282,2.5373,d04_sites_lung
+cohort,cohort 1,40,20,1.9157,1.7074,2.1586,d04_sites_lung
+cohort,cohort 2,33,18,2.9504,2.6266,3.2692,d04_sites_lung
+site,HaN,72,25,0.2712,0.1987,0.3354,w01_crop160
+site,Lung,73,38,0.2748,0.2129,0.3389,w01_crop160
+technique,IMRT,83,59,0.2384,0.1861,0.2944,w01_crop160
+technique,VMAT,62,62,0.2998,0.246,0.3597,w01_crop160
+cohort,cohort 1,52,24,0.2385,0.1633,0.3271,w01_crop160
+cohort,cohort 2,48,23,0.289,0.2024,0.3733,w01_crop160
+cohort,cohort 3,22,8,0.263,0.1973,0.3471,w01_crop160
+cohort,cohort 4,23,8,0.3432,0.2588,0.4378,w01_crop160

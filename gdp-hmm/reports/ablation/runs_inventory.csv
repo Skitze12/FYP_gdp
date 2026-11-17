@@ -1,0 +1,22 @@
+run,arm,seed,group,epochs_done,epochs_target,best_epoch,best_val,early_stopped,hours,status
+a01_beam_p99_s0,a01_beam_p99,0,A inputs,13,20,12.0,2.41365511997326,False,1.59,unfinished (13/20)
+a10_head_init_mask_s0,a10_head_init_mask,0,B head,0,10,,,False,,unfinished (0/10)
+a12_loss_weighted_s0,a12_loss_weighted,0,C loss,5,5,5.0,2.635442050727638,False,0.62,evaluated
+a13_loss_l1_grad_s0,a13_loss_l1_grad,0,C loss,5,5,5.0,2.932949780612378,False,0.6,evaluated
+a14_loss_mse_s0,a14_loss_mse,0,C loss,5,5,5.0,2.9592320016912512,False,0.59,evaluated
+a15_loss_smooth_l1_s0,a15_loss_smooth_l1,0,C loss,2,5,2.0,4.563086907605867,False,0.24,unfinished (2/5)
+a16_loss_l1_masked_s0,a16_loss_l1_masked,0,C loss,5,5,5.0,2.483692341559642,False,0.59,evaluated
+a24_loss_struct_moment_s0,a24_loss_struct_moment,0,C loss,5,5,5.0,3.183538328151445,False,0.66,evaluated
+b01_unet_w32_s0,b01_unet_w32,0,D model,10,10,10.0,2.494162735906807,False,2.12,evaluated
+b02_unet_d5_s0,b02_unet_d5,0,D model,10,10,9.0,2.477322199054666,False,1.27,evaluated
+b03_mednext_s_s0,b03_mednext_s,0,D model,0,10,,,False,,unfinished (0/10)
+b05_cascade3d_s0,b05_cascade3d,0,D model,10,10,10.0,2.618180566542857,False,1.36,evaluated
+b06_norm_group_s0,b06_norm_group,0,D model,1,10,1.0,8.239604357126597,False,0.16,unfinished (1/10)
+baseline0_s0,baseline0,0,baseline,10,10,10.0,2.712675660848617,False,1.42,evaluated
+baseline0_s1,baseline0,1,baseline,10,10,10.0,2.683579559261734,False,1.22,evaluated
+baseline0_s2,baseline0,2,baseline,2,10,2.0,5.400640287914792,False,0.25,unfinished (2/10)
+d01_train_frac_25_s0,d01_train_frac_25,0,F data,5,5,5.0,9.705999000652417,False,0.19,evaluated
+d02_train_frac_50_s0,d02_train_frac_50,0,F data,5,5,5.0,5.080915259348379,False,0.33,evaluated
+d03_sites_han_s0,d03_sites_han,0,F data,5,5,5.0,5.238478320439657,False,0.32,evaluated
+d04_sites_lung_s0,d04_sites_lung,0,F data,5,5,5.0,4.644855626641887,False,0.32,evaluated
+w01_crop160_s0,w01_crop160,0,G crop,5,5,5.0,2.962570382131112,False,1.1,evaluated

@@ -1,0 +1,14 @@
+arm,group,reference,seeds,ref_seeds,plans,patients,score,ref_score,delta,ci_low,ci_high,patients_improved,verdict
+b02_unet_d5,D model,baseline0,1,2,145,63,2.4216,2.6359,-0.2012,-0.2452,-0.162,0.9841,BETTER
+a16_loss_l1_masked,C loss,baseline0,1,2,145,63,2.4363,2.6359,-0.1809,-0.2215,-0.143,0.9365,BETTER
+b01_unet_w32,D model,baseline0,1,2,145,63,2.4455,2.6359,-0.1777,-0.212,-0.1405,0.9524,BETTER
+b05_cascade3d,D model,baseline0,1,2,145,63,2.5543,2.6359,-0.0685,-0.112,-0.0349,0.6825,BETTER
+a12_loss_weighted,C loss,baseline0,1,2,145,63,2.5757,2.6359,-0.0509,-0.0926,-0.008,0.6667,BETTER
+a13_loss_l1_grad,C loss,baseline0,1,2,145,63,2.8791,2.6359,0.2577,0.2053,0.3094,0.0635,WORSE
+w01_crop160,G crop,baseline0,1,2,145,63,2.9002,2.6359,0.2734,0.2278,0.3166,0.0317,WORSE
+a14_loss_mse,C loss,baseline0,1,2,145,63,2.9075,2.6359,0.2741,0.2263,0.318,0.0476,WORSE
+a24_loss_struct_moment,C loss,baseline0,1,2,145,63,3.1167,2.6359,0.476,0.4064,0.5417,0.0317,WORSE
+d03_sites_han,F data,baseline0,1,2,72,25,5.2309,2.9959,2.2239,1.9845,2.5429,0.0,WORSE
+d04_sites_lung,F data,baseline0,1,2,73,38,4.6449,2.2808,2.4058,2.1634,2.6632,0.0,WORSE
+d02_train_frac_50,F data,baseline0,1,2,145,63,5.0648,2.6359,2.5441,2.3394,2.7594,0.0,WORSE
+d01_train_frac_25,F data,baseline0,1,2,145,63,9.7635,2.6359,7.4441,6.9106,7.9571,0.0,WORSE
