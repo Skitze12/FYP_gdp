@@ -10,8 +10,14 @@ a24_loss_struct_moment_s0,a24_loss_struct_moment,0,C loss,5,5,5.0,3.183538328151
 b01_unet_w32_s0,b01_unet_w32,0,D model,10,10,10.0,2.494162735906807,False,2.12,evaluated
 b02_unet_d5_s0,b02_unet_d5,0,D model,10,10,9.0,2.477322199054666,False,1.27,evaluated
 b03_mednext_s_s0,b03_mednext_s,0,D model,0,10,,,False,,unfinished (0/10)
+b04_swin_unetr_s0,b04_swin_unetr,0,D model,0,5,,,False,,unfinished (0/5)
 b05_cascade3d_s0,b05_cascade3d,0,D model,10,10,10.0,2.618180566542857,False,1.36,evaluated
-b06_norm_group_s0,b06_norm_group,0,D model,1,10,1.0,8.239604357126597,False,0.16,unfinished (1/10)
+b06_norm_group_s0,b06_norm_group,0,D model,5,5,5.0,2.9732433541401013,False,0.76,evaluated
+b07_norm_layer_s0,b07_norm_layer,0,D model,5,5,5.0,2.93977024587425,False,1.05,evaluated
+b08_norm_batch_s0,b08_norm_batch,0,D model,5,5,5.0,4.409581400252677,False,0.59,evaluated
+b09_norm_none_s0,b09_norm_none,0,D model,5,5,1.0,26.47413438719672,False,0.46,evaluated
+b10_film_s0,b10_film,0,D model,5,5,5.0,3.026180631405598,False,0.62,evaluated
+b11_site_decoders_s0,b11_site_decoders,0,D model,4,5,4.0,4.881286269909626,False,0.5,unfinished (4/5)
 baseline0_s0,baseline0,0,baseline,10,10,10.0,2.712675660848617,False,1.42,evaluated
 baseline0_s1,baseline0,1,baseline,10,10,10.0,2.683579559261734,False,1.22,evaluated
 baseline0_s2,baseline0,2,baseline,2,10,2.0,5.400640287914792,False,0.25,unfinished (2/10)
