@@ -1,5 +1,7 @@
 run,arm,seed,group,epochs_done,epochs_target,best_epoch,best_val,early_stopped,hours,status
 a01_beam_p99_s0,a01_beam_p99,0,A inputs,13,20,12.0,2.41365511997326,False,1.59,unfinished (13/20)
+a02_beam_neff_s0,a02_beam_neff,0,A inputs,5,5,5.0,3.025604212606275,False,0.59,evaluated
+a03_ptv_scale_s0,a03_ptv_scale,0,A inputs,4,5,4.0,3.045286678784602,False,0.47,unfinished (4/5)
 a10_head_init_mask_s0,a10_head_init_mask,0,B head,0,10,,,False,,unfinished (0/10)
 a12_loss_weighted_s0,a12_loss_weighted,0,C loss,5,5,5.0,2.635442050727638,False,0.62,evaluated
 a13_loss_l1_grad_s0,a13_loss_l1_grad,0,C loss,5,5,5.0,2.932949780612378,False,0.6,evaluated
