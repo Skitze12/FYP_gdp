@@ -68,8 +68,10 @@ add("a13_loss_l1_grad", "C loss", {"loss": [{"name": "l1", "weight": 1.0}, {"nam
 # ---- D. model (after the inputs and head are frozen) -----------------------------------------------------------------------------------------
 add("b01_unet_w32", "D model", {"model": {"params": {"base_channels": 32}}}, "U-Net with 32 base channels (about 4x parameters)", "capacity")
 add("b02_unet_d5", "D model", {"model": {"params": {"depth": 5}}}, "U-Net with depth 5", "larger receptive field")
-add("b03_mednext_s", "D model", {"model": {"name": "mednext", "params": {"model_id": "S", "kernel_size": 3, "deep_supervision": False}}},
-    "MedNeXt-S (the organizers' backbone); needs nnunet_mednext installed", "the official baseline architecture")
+add("b03_mednext_s", "D model", {"model": {"name": "mednext", "params": {"model_id": "S", "kernel_size": 3, "deep_supervision": False}},
+                                  "train": {"batch_size": 1, "accum_steps": 2}},
+    "MedNeXt-S (the organizers' backbone), batch 1 x accumulation 2; needs nnunet_mednext installed",
+    "the official baseline architecture. Batch 2 does not fit in 20 GB, so batch 1 with accumulation keeps the effective batch at 2. Still out of memory? add --extra-opts model.params.checkpoint=true (block-wise activation checkpointing, needs the new mednext.py)")
 add("b04_swin_unetr", "D model", {"model": {"name": "swin_unetr", "params": {"feature_size": 24, "img_size": [128, 128, 208], "depths": [2, 2, 2, 2],
     "num_heads": [3, 6, 12, 24], "use_checkpoint": True}}, "train": {"batch_size": 1, "accum_steps": 2}}, "Swin UNETR (needs monai), batch 1 x accumulation 2", "transformer encoder")
 add("b05_cascade3d", "D model", {"model": {"name": "cascade3d", "params": {"coarse_factor": 2, "coarse_channels": 16, "coarse_depth": 3, "fine_channels": 16, "fine_depth": 4}},
