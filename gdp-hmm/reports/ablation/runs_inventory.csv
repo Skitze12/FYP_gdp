@@ -1,5 +1,5 @@
 run,arm,seed,group,epochs_done,epochs_target,best_epoch,best_val,early_stopped,hours,status
-a01_beam_p99_s0,a01_beam_p99,0,A inputs,13,20,12.0,2.41365511997326,False,1.59,unfinished (13/20)
+a01_beam_p99_s0,a01_beam_p99,0,A inputs,13,20,12.0,2.41365511997326,False,1.59,evaluated
 a02_beam_neff_s0,a02_beam_neff,0,A inputs,5,5,5.0,3.025604212606275,False,0.59,evaluated
 a03_ptv_scale_s0,a03_ptv_scale,0,A inputs,5,5,5.0,2.918362207509376,False,0.61,evaluated
 a04_prompt_none_s0,a04_prompt_none,0,A inputs,5,5,5.0,3.003251004863429,False,0.58,evaluated
@@ -36,6 +36,7 @@ h01_lr3e-4_s0,h01_lr3e-4,0,E optimisation,5,5,5.0,2.8760467485801593,False,0.59,
 h02_lr3e-5_s0,h02_lr3e-5,0,E optimisation,5,5,5.0,8.34290810533472,False,0.59,evaluated
 h03_wd1e-4_s0,h03_wd1e-4,0,E optimisation,5,5,5.0,2.9909599391189783,False,0.59,evaluated
 h04_accum4_s0,h04_accum4,0,E optimisation,5,5,5.0,9.484529624114165,False,0.59,evaluated
+h05_sched_plateau_s0,h05_sched_plateau,0,E optimisation,5,5,4.0,3.217247220310005,False,0.59,evaluated
 h06_adam_no_wd_s0,h06_adam_no_wd,0,E optimisation,5,5,5.0,2.9909599391189783,False,0.59,evaluated
 h07_top1_recipe_s0,h07_top1_recipe,0,E optimisation,5,5,5.0,6.224784883292946,False,0.55,evaluated
 w01_crop160_s0,w01_crop160,0,G crop,5,5,5.0,2.962570382131112,False,1.1,evaluated

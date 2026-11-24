@@ -1,269 +1,285 @@
 by,group,plans,patients,delta,ci_low,ci_high,arm
-site,HaN,72,25,0.3602,0.2809,0.444,a02_beam_neff
-site,Lung,73,38,0.3485,0.2883,0.4051,a02_beam_neff
-technique,IMRT,83,59,0.3093,0.2579,0.362,a02_beam_neff
-technique,VMAT,62,62,0.426,0.3521,0.4957,a02_beam_neff
-cohort,cohort 1,52,24,0.311,0.2414,0.3775,a02_beam_neff
-cohort,cohort 2,48,23,0.3538,0.2488,0.4461,a02_beam_neff
-cohort,cohort 3,22,8,0.3938,0.3113,0.469,a02_beam_neff
-cohort,cohort 4,23,8,0.4372,0.2967,0.6015,a02_beam_neff
-site,HaN,72,25,0.3018,0.2339,0.3666,a03_ptv_scale
-site,Lung,73,38,0.1603,0.1049,0.222,a03_ptv_scale
-technique,IMRT,83,59,0.1884,0.1368,0.2391,a03_ptv_scale
-technique,VMAT,62,62,0.241,0.1874,0.2984,a03_ptv_scale
-cohort,cohort 1,52,24,0.1664,0.0902,0.243,a03_ptv_scale
-cohort,cohort 2,48,23,0.1905,0.1174,0.263,a03_ptv_scale
-cohort,cohort 3,22,8,0.3193,0.2574,0.3789,a03_ptv_scale
-cohort,cohort 4,23,8,0.3387,0.2199,0.4667,a03_ptv_scale
-site,HaN,72,25,0.3404,0.2816,0.4071,a04_prompt_none
-site,Lung,73,38,0.3173,0.2371,0.4042,a04_prompt_none
-technique,IMRT,83,59,0.2887,0.2294,0.3454,a04_prompt_none
-technique,VMAT,62,62,0.3655,0.2984,0.4349,a04_prompt_none
-cohort,cohort 1,52,24,0.2441,0.1562,0.3357,a04_prompt_none
-cohort,cohort 2,48,23,0.4037,0.3062,0.5132,a04_prompt_none
-cohort,cohort 3,22,8,0.3201,0.2404,0.408,a04_prompt_none
-cohort,cohort 4,23,8,0.3577,0.2428,0.5097,a04_prompt_none
-site,HaN,72,25,0.4318,0.3589,0.5087,a05_prompt_nptv_true
-site,Lung,73,38,0.3869,0.3123,0.4747,a05_prompt_nptv_true
-technique,IMRT,83,59,0.3708,0.3168,0.4275,a05_prompt_nptv_true
-technique,VMAT,62,62,0.4415,0.367,0.517,a05_prompt_nptv_true
-cohort,cohort 1,52,24,0.3268,0.2615,0.3984,a05_prompt_nptv_true
-cohort,cohort 2,48,23,0.4559,0.3497,0.5891,a05_prompt_nptv_true
-cohort,cohort 3,22,8,0.427,0.3257,0.5334,a05_prompt_nptv_true
-cohort,cohort 4,23,8,0.4694,0.3576,0.5961,a05_prompt_nptv_true
-site,HaN,72,25,0.228,0.182,0.2753,a06_ct_air
-site,Lung,73,38,0.2317,0.1729,0.2885,a06_ct_air
-technique,IMRT,83,59,0.2102,0.1605,0.2553,a06_ct_air
-technique,VMAT,62,62,0.2553,0.2062,0.3007,a06_ct_air
-cohort,cohort 1,52,24,0.2164,0.1441,0.2873,a06_ct_air
-cohort,cohort 2,48,23,0.2396,0.1759,0.3087,a06_ct_air
-cohort,cohort 3,22,8,0.236,0.1936,0.2764,a06_ct_air
-cohort,cohort 4,23,8,0.2389,0.1646,0.3107,a06_ct_air
-site,HaN,72,25,-0.1948,-0.2714,-0.1371,a10_head_init_mask
-site,Lung,73,38,-0.0341,-0.0738,0.0064,a10_head_init_mask
-technique,IMRT,83,59,-0.1325,-0.1804,-0.0853,a10_head_init_mask
-technique,VMAT,62,62,-0.0607,-0.1053,-0.0151,a10_head_init_mask
-cohort,cohort 1,52,24,-0.0405,-0.1138,0.0199,a10_head_init_mask
-cohort,cohort 2,48,23,-0.1199,-0.1851,-0.0551,a10_head_init_mask
-cohort,cohort 3,22,8,-0.1026,-0.1554,-0.0435,a10_head_init_mask
-cohort,cohort 4,23,8,-0.2022,-0.3372,-0.1102,a10_head_init_mask
-site,HaN,72,25,-0.0514,-0.1312,0.0337,a12_loss_weighted
-site,Lung,73,38,-0.0445,-0.0781,-0.0107,a12_loss_weighted
-technique,IMRT,83,59,-0.0771,-0.1175,-0.0376,a12_loss_weighted
-technique,VMAT,62,62,-0.0141,-0.0574,0.0299,a12_loss_weighted
-cohort,cohort 1,52,24,-0.0609,-0.1166,-0.0083,a12_loss_weighted
-cohort,cohort 2,48,23,-0.0654,-0.1128,-0.017,a12_loss_weighted
-cohort,cohort 3,22,8,0.0516,-0.0493,0.1973,a12_loss_weighted
-cohort,cohort 4,23,8,-0.0526,-0.218,0.1115,a12_loss_weighted
-site,HaN,72,25,0.2683,0.1845,0.3498,a13_loss_l1_grad
-site,Lung,73,38,0.2568,0.196,0.3258,a13_loss_l1_grad
-technique,IMRT,83,59,0.2143,0.1549,0.2706,a13_loss_l1_grad
-technique,VMAT,62,62,0.2986,0.2409,0.3537,a13_loss_l1_grad
-cohort,cohort 1,52,24,0.1925,0.1227,0.2579,a13_loss_l1_grad
-cohort,cohort 2,48,23,0.273,0.1683,0.3765,a13_loss_l1_grad
-cohort,cohort 3,22,8,0.3218,0.2086,0.4643,a13_loss_l1_grad
-cohort,cohort 4,23,8,0.3742,0.2977,0.459,a13_loss_l1_grad
-site,HaN,72,25,0.3119,0.2477,0.3736,a14_loss_mse
-site,Lung,73,38,0.2554,0.1981,0.3096,a14_loss_mse
-technique,IMRT,83,59,0.2492,0.2052,0.2932,a14_loss_mse
-technique,VMAT,62,62,0.3021,0.2455,0.354,a14_loss_mse
-cohort,cohort 1,52,24,0.2242,0.1519,0.299,a14_loss_mse
-cohort,cohort 2,48,23,0.302,0.2261,0.3804,a14_loss_mse
-cohort,cohort 3,22,8,0.3158,0.2205,0.4094,a14_loss_mse
-cohort,cohort 4,23,8,0.3311,0.2325,0.4432,a14_loss_mse
-site,HaN,72,25,0.332,0.2566,0.4258,a15_loss_smooth_l1
-site,Lung,73,38,0.2264,0.1723,0.2845,a15_loss_smooth_l1
-technique,IMRT,83,59,0.2422,0.1987,0.29,a15_loss_smooth_l1
-technique,VMAT,62,62,0.3081,0.2422,0.3911,a15_loss_smooth_l1
-cohort,cohort 1,52,24,0.1884,0.1359,0.2478,a15_loss_smooth_l1
-cohort,cohort 2,48,23,0.2698,0.195,0.3516,a15_loss_smooth_l1
-cohort,cohort 3,22,8,0.3034,0.2737,0.3352,a15_loss_smooth_l1
-cohort,cohort 4,23,8,0.4685,0.2657,0.6749,a15_loss_smooth_l1
-site,HaN,72,25,-0.2622,-0.3285,-0.2013,a16_loss_l1_masked
-site,Lung,73,38,-0.1212,-0.1539,-0.0889,a16_loss_l1_masked
-technique,IMRT,83,59,-0.1704,-0.211,-0.1309,a16_loss_l1_masked
-technique,VMAT,62,62,-0.1861,-0.2254,-0.1479,a16_loss_l1_masked
-cohort,cohort 1,52,24,-0.1428,-0.2069,-0.0818,a16_loss_l1_masked
-cohort,cohort 2,48,23,-0.1903,-0.2456,-0.1369,a16_loss_l1_masked
-cohort,cohort 3,22,8,-0.1622,-0.2105,-0.1164,a16_loss_l1_masked
-cohort,cohort 4,23,8,-0.2577,-0.3767,-0.1454,a16_loss_l1_masked
-site,HaN,72,25,0.579,0.4558,0.6791,a24_loss_struct_moment
-site,Lung,73,38,0.4144,0.3382,0.4934,a24_loss_struct_moment
-technique,IMRT,83,59,0.434,0.3575,0.4924,a24_loss_struct_moment
-technique,VMAT,62,62,0.5275,0.4373,0.6162,a24_loss_struct_moment
-cohort,cohort 1,52,24,0.4634,0.3593,0.5758,a24_loss_struct_moment
-cohort,cohort 2,48,23,0.3608,0.2744,0.4468,a24_loss_struct_moment
-cohort,cohort 3,22,8,0.735,0.5965,0.8597,a24_loss_struct_moment
-cohort,cohort 4,23,8,0.6149,0.389,0.793,a24_loss_struct_moment
-site,HaN,72,25,-0.0535,-0.1411,0.0231,a25_loss_top1_like
-site,Lung,73,38,0.0321,-0.0157,0.0798,a25_loss_top1_like
-technique,IMRT,83,59,-0.0201,-0.0677,0.027,a25_loss_top1_like
-technique,VMAT,62,62,0.0076,-0.0469,0.0597,a25_loss_top1_like
-cohort,cohort 1,52,24,0.0188,-0.0436,0.0784,a25_loss_top1_like
-cohort,cohort 2,48,23,-0.0348,-0.1085,0.0352,a25_loss_top1_like
-cohort,cohort 3,22,8,0.1037,0.0275,0.198,a25_loss_top1_like
-cohort,cohort 4,23,8,-0.0746,-0.2827,0.0659,a25_loss_top1_like
-site,HaN,72,25,0.2897,0.1958,0.3781,a26_oar_onehot
-site,Lung,73,38,0.213,0.1546,0.2767,a26_oar_onehot
-technique,IMRT,83,59,0.2132,0.1564,0.271,a26_oar_onehot
-technique,VMAT,62,62,0.2766,0.213,0.34,a26_oar_onehot
-cohort,cohort 1,52,24,0.1858,0.0888,0.2612,a26_oar_onehot
-cohort,cohort 2,48,23,0.2262,0.148,0.316,a26_oar_onehot
-cohort,cohort 3,22,8,0.3269,0.2485,0.4083,a26_oar_onehot
-cohort,cohort 4,23,8,0.3827,0.2301,0.5336,a26_oar_onehot
-site,HaN,72,25,-0.2455,-0.3101,-0.1559,b01_unet_w32
-site,Lung,73,38,-0.127,-0.1519,-0.1054,b01_unet_w32
-technique,IMRT,83,59,-0.1924,-0.2259,-0.1518,b01_unet_w32
-technique,VMAT,62,62,-0.1509,-0.1968,-0.104,b01_unet_w32
-cohort,cohort 1,52,24,-0.13,-0.1645,-0.0968,b01_unet_w32
-cohort,cohort 2,48,23,-0.192,-0.2386,-0.142,b01_unet_w32
-cohort,cohort 3,22,8,-0.2826,-0.3311,-0.2414,b01_unet_w32
-cohort,cohort 4,23,8,-0.1456,-0.291,0.0912,b01_unet_w32
-site,HaN,72,25,-0.2723,-0.3581,-0.198,b02_unet_d5
-site,Lung,73,38,-0.1483,-0.1795,-0.1219,b02_unet_d5
-technique,IMRT,83,59,-0.2017,-0.2444,-0.164,b02_unet_d5
-technique,VMAT,62,62,-0.1969,-0.2423,-0.1597,b02_unet_d5
-cohort,cohort 1,52,24,-0.1662,-0.2187,-0.1282,b02_unet_d5
-cohort,cohort 2,48,23,-0.1995,-0.271,-0.1364,b02_unet_d5
-cohort,cohort 3,22,8,-0.2159,-0.2864,-0.1601,b02_unet_d5
-cohort,cohort 4,23,8,-0.2675,-0.4409,-0.1417,b02_unet_d5
-site,HaN,72,25,-0.1165,-0.1992,-0.05,b05_cascade3d
-site,Lung,73,38,-0.0309,-0.0551,-0.0071,b05_cascade3d
-technique,IMRT,83,59,-0.056,-0.1015,-0.0201,b05_cascade3d
-technique,VMAT,62,62,-0.0796,-0.1135,-0.0466,b05_cascade3d
-cohort,cohort 1,52,24,-0.033,-0.0712,0.0025,b05_cascade3d
-cohort,cohort 2,48,23,-0.0904,-0.1717,-0.0317,b05_cascade3d
-cohort,cohort 3,22,8,-0.0833,-0.1474,-0.026,b05_cascade3d
-cohort,cohort 4,23,8,-0.0684,-0.1482,0.0057,b05_cascade3d
-site,HaN,72,25,0.3905,0.2966,0.4855,b06_norm_group
-site,Lung,73,38,0.2077,0.1534,0.2668,b06_norm_group
-technique,IMRT,83,59,0.2626,0.1995,0.323,b06_norm_group
-technique,VMAT,62,62,0.3039,0.2368,0.3714,b06_norm_group
-cohort,cohort 1,52,24,0.2242,0.162,0.2882,b06_norm_group
-cohort,cohort 2,48,23,0.2171,0.1409,0.3032,b06_norm_group
-cohort,cohort 3,22,8,0.3726,0.2537,0.5098,b06_norm_group
-cohort,cohort 4,23,8,0.5376,0.3453,0.7185,b06_norm_group
-site,HaN,72,25,0.4203,0.2524,0.5884,b07_norm_layer
-site,Lung,73,38,0.1355,0.072,0.2065,b07_norm_layer
-technique,IMRT,83,59,0.1334,0.0699,0.2029,b07_norm_layer
-technique,VMAT,62,62,0.408,0.2868,0.5362,b07_norm_layer
-cohort,cohort 1,52,24,0.1553,0.0684,0.2543,b07_norm_layer
-cohort,cohort 2,48,23,0.1389,0.0615,0.2343,b07_norm_layer
-cohort,cohort 3,22,8,0.5835,0.3407,0.9131,b07_norm_layer
-cohort,cohort 4,23,8,0.5083,0.186,0.8024,b07_norm_layer
-site,HaN,72,25,2.7678,2.232,3.4226,b08_norm_batch
-site,Lung,73,38,0.8408,0.7392,0.9493,b08_norm_batch
-technique,IMRT,83,59,0.725,0.6387,0.8119,b08_norm_batch
-technique,VMAT,62,62,3.0303,2.2635,3.7587,b08_norm_batch
-cohort,cohort 1,52,24,1.1586,0.8971,1.4745,b08_norm_batch
-cohort,cohort 2,48,23,0.9879,0.7303,1.3185,b08_norm_batch
-cohort,cohort 3,22,8,3.6791,2.5425,5.3185,b08_norm_batch
-cohort,cohort 4,23,8,2.6481,2.1791,2.9866,b08_norm_batch
-site,HaN,72,25,28.5418,27.1188,29.8969,b09_norm_none
-site,Lung,73,38,18.8332,17.6656,19.9293,b09_norm_none
-technique,IMRT,83,59,22.9352,21.4988,24.2732,b09_norm_none
-technique,VMAT,62,62,22.5107,20.9296,23.9042,b09_norm_none
-cohort,cohort 1,52,24,21.1164,19.427,22.8697,b09_norm_none
-cohort,cohort 2,48,23,19.3375,17.3827,21.5211,b09_norm_none
-cohort,cohort 3,22,8,29.1019,27.7824,30.417,b09_norm_none
-cohort,cohort 4,23,8,30.6047,28.7188,32.2347,b09_norm_none
-site,HaN,72,25,0.422,0.3123,0.5353,b10_film
-site,Lung,73,38,0.2966,0.2364,0.3641,b10_film
-technique,IMRT,83,59,0.3059,0.2497,0.3624,b10_film
-technique,VMAT,62,62,0.3824,0.3097,0.4574,b10_film
-cohort,cohort 1,52,24,0.2571,0.1876,0.3228,b10_film
-cohort,cohort 2,48,23,0.3124,0.2274,0.4137,b10_film
-cohort,cohort 3,22,8,0.4945,0.3566,0.68,b10_film
-cohort,cohort 4,23,8,0.5636,0.3681,0.7363,b10_film
-site,HaN,72,25,0.51,0.4063,0.6172,b11_site_decoders
-site,Lung,73,38,3.7221,3.1437,4.3225,b11_site_decoders
-technique,IMRT,83,59,2.1024,1.7038,2.5275,b11_site_decoders
-technique,VMAT,62,62,2.618,2.0498,3.1846,b11_site_decoders
-cohort,cohort 1,52,24,2.3201,1.909,2.7567,b11_site_decoders
-cohort,cohort 2,48,23,3.9347,2.9985,5.0232,b11_site_decoders
-cohort,cohort 3,22,8,0.4579,0.3585,0.5581,b11_site_decoders
-cohort,cohort 4,23,8,0.5433,0.4214,0.6617,b11_site_decoders
-site,HaN,72,25,5.751,5.4113,6.2161,d01_train_frac_25
-site,Lung,73,38,8.5641,7.969,9.1552,d01_train_frac_25
-technique,IMRT,83,59,7.2704,6.7967,7.7834,d01_train_frac_25
-technique,VMAT,62,62,7.5105,6.9947,8.0548,d01_train_frac_25
-cohort,cohort 1,52,24,7.4355,6.9068,7.9498,d01_train_frac_25
-cohort,cohort 2,48,23,8.8955,7.9657,9.8448,d01_train_frac_25
-cohort,cohort 3,22,8,5.4609,5.1452,5.7474,d01_train_frac_25
-cohort,cohort 4,23,8,5.3096,5.0092,5.6096,d01_train_frac_25
-site,HaN,72,25,2.0485,1.9035,2.2116,d02_train_frac_50
-site,Lung,73,38,2.8762,2.588,3.1712,d02_train_frac_50
-technique,IMRT,83,59,2.4473,2.2384,2.644,d02_train_frac_50
-technique,VMAT,62,62,2.5844,2.3977,2.8003,d02_train_frac_50
-cohort,cohort 1,52,24,2.2595,2.0628,2.4621,d02_train_frac_50
-cohort,cohort 2,48,23,3.2261,2.8365,3.614,d02_train_frac_50
-cohort,cohort 3,22,8,1.9883,1.7489,2.1949,d02_train_frac_50
-cohort,cohort 4,23,8,2.0217,1.8347,2.2043,d02_train_frac_50
-site,HaN,72,25,2.2373,1.9855,2.5456,d03_sites_han
-technique,IMRT,48,24,2.2258,1.9307,2.5833,d03_sites_han
-technique,VMAT,24,24,2.2982,2.0586,2.6017,d03_sites_han
-cohort,cohort 1,12,4,2.8969,2.0804,4.4701,d03_sites_han
-cohort,cohort 2,15,5,2.4296,1.9269,3.0002,d03_sites_han
-cohort,cohort 3,22,8,2.0344,1.841,2.2119,d03_sites_han
-cohort,cohort 4,23,8,1.9903,1.7899,2.1982,d03_sites_han
-site,Lung,73,38,2.4031,2.1614,2.6418,d04_sites_lung
-technique,IMRT,35,35,2.4563,2.1918,2.7456,d04_sites_lung
-technique,VMAT,38,38,2.2734,2.0009,2.5248,d04_sites_lung
-cohort,cohort 1,40,20,1.9158,1.7032,2.1422,d04_sites_lung
-cohort,cohort 2,33,18,2.9446,2.6107,3.2595,d04_sites_lung
-site,HaN,72,25,0.1891,0.1201,0.2518,h01_lr3e-4
-site,Lung,73,38,0.1789,0.1328,0.2346,h01_lr3e-4
-technique,IMRT,83,59,0.1778,0.1328,0.2218,h01_lr3e-4
-technique,VMAT,62,62,0.1931,0.1435,0.248,h01_lr3e-4
-cohort,cohort 1,52,24,0.1849,0.1206,0.2515,h01_lr3e-4
-cohort,cohort 2,48,23,0.1645,0.1084,0.2374,h01_lr3e-4
-cohort,cohort 3,22,8,0.1545,0.1008,0.2109,h01_lr3e-4
-cohort,cohort 4,23,8,0.2585,0.1154,0.3853,h01_lr3e-4
-site,HaN,72,25,4.5077,4.2434,4.8873,h02_lr3e-5
-site,Lung,73,38,7.0323,6.5788,7.5014,h02_lr3e-5
-technique,IMRT,83,59,5.8895,5.4869,6.3176,h02_lr3e-5
-technique,VMAT,62,62,6.0749,5.6413,6.5126,h02_lr3e-5
-cohort,cohort 1,52,24,5.9927,5.564,6.4012,h02_lr3e-5
-cohort,cohort 2,48,23,7.2917,6.4959,8.0629,h02_lr3e-5
-cohort,cohort 3,22,8,4.3714,4.1396,4.6116,h02_lr3e-5
-cohort,cohort 4,23,8,4.1766,3.8874,4.4647,h02_lr3e-5
-site,HaN,72,25,0.3835,0.3099,0.4788,h03_wd1e-4
-site,Lung,73,38,0.2452,0.1883,0.3128,h03_wd1e-4
-technique,IMRT,83,59,0.2777,0.232,0.3219,h03_wd1e-4
-technique,VMAT,62,62,0.3247,0.248,0.4113,h03_wd1e-4
-cohort,cohort 1,52,24,0.2158,0.1493,0.2944,h03_wd1e-4
-cohort,cohort 2,48,23,0.3007,0.223,0.38,h03_wd1e-4
-cohort,cohort 3,22,8,0.3432,0.2843,0.4057,h03_wd1e-4
-cohort,cohort 4,23,8,0.5083,0.3271,0.7315,h03_wd1e-4
-site,HaN,72,25,5.4778,5.1672,5.8723,h04_accum4
-site,Lung,73,38,8.397,7.8192,8.935,h04_accum4
-technique,IMRT,83,59,7.0645,6.5953,7.5266,h04_accum4
-technique,VMAT,62,62,7.2918,6.7157,7.8269,h04_accum4
-cohort,cohort 1,52,24,7.2258,6.7793,7.6587,h04_accum4
-cohort,cohort 2,48,23,8.6959,7.7159,9.6849,h04_accum4
-cohort,cohort 3,22,8,5.2478,5.0098,5.4938,h04_accum4
-cohort,cohort 4,23,8,5.078,4.7019,5.4623,h04_accum4
-site,HaN,72,25,0.3835,0.3164,0.4704,h06_adam_no_wd
-site,Lung,73,38,0.2452,0.1795,0.3153,h06_adam_no_wd
-technique,IMRT,83,59,0.2777,0.2314,0.3243,h06_adam_no_wd
-technique,VMAT,62,62,0.3247,0.2484,0.4107,h06_adam_no_wd
-cohort,cohort 1,52,24,0.2158,0.1527,0.2924,h06_adam_no_wd
-cohort,cohort 2,48,23,0.3007,0.224,0.3794,h06_adam_no_wd
-cohort,cohort 3,22,8,0.3432,0.2853,0.4063,h06_adam_no_wd
-cohort,cohort 4,23,8,0.5083,0.3182,0.757,h06_adam_no_wd
-site,HaN,72,25,2.7576,2.5498,3.0077,h07_top1_recipe
-site,Lung,73,38,4.5159,4.1046,4.9432,h07_top1_recipe
-technique,IMRT,83,59,3.6915,3.402,4.0001,h07_top1_recipe
-technique,VMAT,62,62,3.82,3.451,4.188,h07_top1_recipe
-cohort,cohort 1,52,24,3.6217,3.3156,3.9306,h07_top1_recipe
-cohort,cohort 2,48,23,4.8044,4.1253,5.385,h07_top1_recipe
-cohort,cohort 3,22,8,2.6594,2.3314,2.9555,h07_top1_recipe
-cohort,cohort 4,23,8,2.7311,2.4445,2.972,h07_top1_recipe
-site,HaN,72,25,0.2846,0.2287,0.3436,w01_crop160
-site,Lung,73,38,0.2721,0.2105,0.3353,w01_crop160
-technique,IMRT,83,59,0.2424,0.194,0.2905,w01_crop160
-technique,VMAT,62,62,0.306,0.2523,0.3642,w01_crop160
-cohort,cohort 1,52,24,0.2432,0.1676,0.3262,w01_crop160
-cohort,cohort 2,48,23,0.2914,0.2098,0.3721,w01_crop160
-cohort,cohort 3,22,8,0.2602,0.1894,0.3364,w01_crop160
-cohort,cohort 4,23,8,0.3542,0.2787,0.4447,w01_crop160
+site,HaN,72,25,-0.4368,-0.5566,-0.3436,a01_beam_p99
+site,Lung,73,38,-0.0927,-0.1348,-0.0502,a01_beam_p99
+technique,IMRT,83,59,-0.2046,-0.2748,-0.1357,a01_beam_p99
+technique,VMAT,62,62,-0.2602,-0.3264,-0.2004,a01_beam_p99
+cohort,cohort 1,52,24,-0.1294,-0.1894,-0.0665,a01_beam_p99
+cohort,cohort 2,48,23,-0.2414,-0.3963,-0.1154,a01_beam_p99
+cohort,cohort 3,22,8,-0.324,-0.399,-0.2466,a01_beam_p99
+cohort,cohort 4,23,8,-0.3992,-0.4791,-0.3238,a01_beam_p99
+site,HaN,72,25,0.3602,0.2819,0.4423,a02_beam_neff
+site,Lung,73,38,0.3485,0.2905,0.4116,a02_beam_neff
+technique,IMRT,83,59,0.3093,0.2569,0.359,a02_beam_neff
+technique,VMAT,62,62,0.426,0.3592,0.5068,a02_beam_neff
+cohort,cohort 1,52,24,0.311,0.239,0.3763,a02_beam_neff
+cohort,cohort 2,48,23,0.3538,0.2659,0.4382,a02_beam_neff
+cohort,cohort 3,22,8,0.3938,0.3113,0.4718,a02_beam_neff
+cohort,cohort 4,23,8,0.4372,0.3053,0.6123,a02_beam_neff
+site,HaN,72,25,0.3018,0.234,0.365,a03_ptv_scale
+site,Lung,73,38,0.1603,0.1102,0.2152,a03_ptv_scale
+technique,IMRT,83,59,0.1884,0.1373,0.2431,a03_ptv_scale
+technique,VMAT,62,62,0.241,0.1854,0.2958,a03_ptv_scale
+cohort,cohort 1,52,24,0.1664,0.0977,0.2388,a03_ptv_scale
+cohort,cohort 2,48,23,0.1905,0.1187,0.2611,a03_ptv_scale
+cohort,cohort 3,22,8,0.3193,0.2593,0.3756,a03_ptv_scale
+cohort,cohort 4,23,8,0.3387,0.2171,0.4597,a03_ptv_scale
+site,HaN,72,25,0.3404,0.28,0.4057,a04_prompt_none
+site,Lung,73,38,0.3173,0.2367,0.4005,a04_prompt_none
+technique,IMRT,83,59,0.2887,0.232,0.3466,a04_prompt_none
+technique,VMAT,62,62,0.3655,0.3027,0.4409,a04_prompt_none
+cohort,cohort 1,52,24,0.2441,0.1577,0.3307,a04_prompt_none
+cohort,cohort 2,48,23,0.4037,0.3119,0.5089,a04_prompt_none
+cohort,cohort 3,22,8,0.3201,0.2439,0.3977,a04_prompt_none
+cohort,cohort 4,23,8,0.3577,0.2429,0.5024,a04_prompt_none
+site,HaN,72,25,0.4318,0.3563,0.5034,a05_prompt_nptv_true
+site,Lung,73,38,0.3869,0.3142,0.4853,a05_prompt_nptv_true
+technique,IMRT,83,59,0.3708,0.3161,0.4264,a05_prompt_nptv_true
+technique,VMAT,62,62,0.4415,0.3641,0.5153,a05_prompt_nptv_true
+cohort,cohort 1,52,24,0.3268,0.2606,0.3999,a05_prompt_nptv_true
+cohort,cohort 2,48,23,0.4559,0.348,0.587,a05_prompt_nptv_true
+cohort,cohort 3,22,8,0.427,0.3242,0.5659,a05_prompt_nptv_true
+cohort,cohort 4,23,8,0.4694,0.3564,0.587,a05_prompt_nptv_true
+site,HaN,72,25,0.228,0.1833,0.2741,a06_ct_air
+site,Lung,73,38,0.2317,0.1751,0.288,a06_ct_air
+technique,IMRT,83,59,0.2102,0.1648,0.2585,a06_ct_air
+technique,VMAT,62,62,0.2553,0.2091,0.3023,a06_ct_air
+cohort,cohort 1,52,24,0.2164,0.1483,0.2879,a06_ct_air
+cohort,cohort 2,48,23,0.2396,0.1712,0.3046,a06_ct_air
+cohort,cohort 3,22,8,0.236,0.1937,0.2792,a06_ct_air
+cohort,cohort 4,23,8,0.2389,0.1717,0.3109,a06_ct_air
+site,HaN,72,25,-0.1948,-0.258,-0.1347,a10_head_init_mask
+site,Lung,73,38,-0.0341,-0.0718,0.0085,a10_head_init_mask
+technique,IMRT,83,59,-0.1325,-0.179,-0.0863,a10_head_init_mask
+technique,VMAT,62,62,-0.0607,-0.1041,-0.0198,a10_head_init_mask
+cohort,cohort 1,52,24,-0.0405,-0.1086,0.0185,a10_head_init_mask
+cohort,cohort 2,48,23,-0.1199,-0.1883,-0.061,a10_head_init_mask
+cohort,cohort 3,22,8,-0.1026,-0.1525,-0.0443,a10_head_init_mask
+cohort,cohort 4,23,8,-0.2022,-0.3197,-0.1097,a10_head_init_mask
+site,HaN,72,25,-0.0514,-0.1364,0.029,a12_loss_weighted
+site,Lung,73,38,-0.0445,-0.0794,-0.008,a12_loss_weighted
+technique,IMRT,83,59,-0.0771,-0.1194,-0.0381,a12_loss_weighted
+technique,VMAT,62,62,-0.0141,-0.0619,0.0343,a12_loss_weighted
+cohort,cohort 1,52,24,-0.0609,-0.1147,-0.0052,a12_loss_weighted
+cohort,cohort 2,48,23,-0.0654,-0.1161,-0.0178,a12_loss_weighted
+cohort,cohort 3,22,8,0.0516,-0.0516,0.1958,a12_loss_weighted
+cohort,cohort 4,23,8,-0.0526,-0.2079,0.1118,a12_loss_weighted
+site,HaN,72,25,0.2683,0.1888,0.3503,a13_loss_l1_grad
+site,Lung,73,38,0.2568,0.1879,0.3317,a13_loss_l1_grad
+technique,IMRT,83,59,0.2143,0.1641,0.27,a13_loss_l1_grad
+technique,VMAT,62,62,0.2986,0.2373,0.3589,a13_loss_l1_grad
+cohort,cohort 1,52,24,0.1925,0.1192,0.2668,a13_loss_l1_grad
+cohort,cohort 2,48,23,0.273,0.1688,0.386,a13_loss_l1_grad
+cohort,cohort 3,22,8,0.3218,0.2085,0.4569,a13_loss_l1_grad
+cohort,cohort 4,23,8,0.3742,0.3011,0.4604,a13_loss_l1_grad
+site,HaN,72,25,0.3119,0.247,0.3759,a14_loss_mse
+site,Lung,73,38,0.2554,0.2,0.3119,a14_loss_mse
+technique,IMRT,83,59,0.2492,0.2002,0.294,a14_loss_mse
+technique,VMAT,62,62,0.3021,0.2487,0.3602,a14_loss_mse
+cohort,cohort 1,52,24,0.2242,0.1528,0.298,a14_loss_mse
+cohort,cohort 2,48,23,0.302,0.2326,0.3768,a14_loss_mse
+cohort,cohort 3,22,8,0.3158,0.2281,0.4092,a14_loss_mse
+cohort,cohort 4,23,8,0.3311,0.2289,0.434,a14_loss_mse
+site,HaN,72,25,0.332,0.2529,0.4248,a15_loss_smooth_l1
+site,Lung,73,38,0.2264,0.1711,0.2856,a15_loss_smooth_l1
+technique,IMRT,83,59,0.2422,0.1976,0.2891,a15_loss_smooth_l1
+technique,VMAT,62,62,0.3081,0.2328,0.3884,a15_loss_smooth_l1
+cohort,cohort 1,52,24,0.1884,0.1317,0.2504,a15_loss_smooth_l1
+cohort,cohort 2,48,23,0.2698,0.1887,0.3559,a15_loss_smooth_l1
+cohort,cohort 3,22,8,0.3034,0.2715,0.3379,a15_loss_smooth_l1
+cohort,cohort 4,23,8,0.4685,0.2564,0.6903,a15_loss_smooth_l1
+site,HaN,72,25,-0.2622,-0.3292,-0.2025,a16_loss_l1_masked
+site,Lung,73,38,-0.1212,-0.153,-0.0884,a16_loss_l1_masked
+technique,IMRT,83,59,-0.1704,-0.211,-0.1278,a16_loss_l1_masked
+technique,VMAT,62,62,-0.1861,-0.2268,-0.1539,a16_loss_l1_masked
+cohort,cohort 1,52,24,-0.1428,-0.204,-0.0842,a16_loss_l1_masked
+cohort,cohort 2,48,23,-0.1903,-0.2487,-0.1351,a16_loss_l1_masked
+cohort,cohort 3,22,8,-0.1622,-0.2097,-0.115,a16_loss_l1_masked
+cohort,cohort 4,23,8,-0.2577,-0.3724,-0.145,a16_loss_l1_masked
+site,HaN,72,25,0.579,0.4547,0.682,a24_loss_struct_moment
+site,Lung,73,38,0.4144,0.3362,0.4917,a24_loss_struct_moment
+technique,IMRT,83,59,0.434,0.3648,0.494,a24_loss_struct_moment
+technique,VMAT,62,62,0.5275,0.4413,0.6145,a24_loss_struct_moment
+cohort,cohort 1,52,24,0.4634,0.369,0.5709,a24_loss_struct_moment
+cohort,cohort 2,48,23,0.3608,0.277,0.4461,a24_loss_struct_moment
+cohort,cohort 3,22,8,0.735,0.5968,0.8604,a24_loss_struct_moment
+cohort,cohort 4,23,8,0.6149,0.3955,0.8019,a24_loss_struct_moment
+site,HaN,72,25,-0.0535,-0.1348,0.0299,a25_loss_top1_like
+site,Lung,73,38,0.0321,-0.0148,0.0784,a25_loss_top1_like
+technique,IMRT,83,59,-0.0201,-0.0719,0.0273,a25_loss_top1_like
+technique,VMAT,62,62,0.0076,-0.0498,0.0608,a25_loss_top1_like
+cohort,cohort 1,52,24,0.0188,-0.0463,0.0793,a25_loss_top1_like
+cohort,cohort 2,48,23,-0.0348,-0.1134,0.0351,a25_loss_top1_like
+cohort,cohort 3,22,8,0.1037,0.0248,0.198,a25_loss_top1_like
+cohort,cohort 4,23,8,-0.0746,-0.2649,0.0648,a25_loss_top1_like
+site,HaN,72,25,0.2897,0.1974,0.3732,a26_oar_onehot
+site,Lung,73,38,0.213,0.1538,0.2797,a26_oar_onehot
+technique,IMRT,83,59,0.2132,0.1552,0.2702,a26_oar_onehot
+technique,VMAT,62,62,0.2766,0.2126,0.3388,a26_oar_onehot
+cohort,cohort 1,52,24,0.1858,0.0992,0.2653,a26_oar_onehot
+cohort,cohort 2,48,23,0.2262,0.1514,0.318,a26_oar_onehot
+cohort,cohort 3,22,8,0.3269,0.2482,0.4142,a26_oar_onehot
+cohort,cohort 4,23,8,0.3827,0.2184,0.5242,a26_oar_onehot
+site,HaN,72,25,-0.2455,-0.312,-0.1533,b01_unet_w32
+site,Lung,73,38,-0.127,-0.1479,-0.1029,b01_unet_w32
+technique,IMRT,83,59,-0.1924,-0.2296,-0.1522,b01_unet_w32
+technique,VMAT,62,62,-0.1509,-0.1943,-0.1,b01_unet_w32
+cohort,cohort 1,52,24,-0.13,-0.1651,-0.0973,b01_unet_w32
+cohort,cohort 2,48,23,-0.192,-0.2392,-0.1526,b01_unet_w32
+cohort,cohort 3,22,8,-0.2826,-0.3312,-0.2387,b01_unet_w32
+cohort,cohort 4,23,8,-0.1456,-0.2892,0.1052,b01_unet_w32
+site,HaN,72,25,-0.2723,-0.3466,-0.1992,b02_unet_d5
+site,Lung,73,38,-0.1483,-0.1795,-0.1205,b02_unet_d5
+technique,IMRT,83,59,-0.2017,-0.2483,-0.1621,b02_unet_d5
+technique,VMAT,62,62,-0.1969,-0.2447,-0.1562,b02_unet_d5
+cohort,cohort 1,52,24,-0.1662,-0.2168,-0.1274,b02_unet_d5
+cohort,cohort 2,48,23,-0.1995,-0.274,-0.1365,b02_unet_d5
+cohort,cohort 3,22,8,-0.2159,-0.2851,-0.1616,b02_unet_d5
+cohort,cohort 4,23,8,-0.2675,-0.4388,-0.1292,b02_unet_d5
+site,HaN,72,25,-0.1165,-0.2007,-0.0498,b05_cascade3d
+site,Lung,73,38,-0.0309,-0.0526,-0.0034,b05_cascade3d
+technique,IMRT,83,59,-0.056,-0.096,-0.0184,b05_cascade3d
+technique,VMAT,62,62,-0.0796,-0.1138,-0.042,b05_cascade3d
+cohort,cohort 1,52,24,-0.033,-0.0687,0.0042,b05_cascade3d
+cohort,cohort 2,48,23,-0.0904,-0.1796,-0.0271,b05_cascade3d
+cohort,cohort 3,22,8,-0.0833,-0.1469,-0.0307,b05_cascade3d
+cohort,cohort 4,23,8,-0.0684,-0.1367,0.0058,b05_cascade3d
+site,HaN,72,25,0.3905,0.2963,0.488,b06_norm_group
+site,Lung,73,38,0.2077,0.1534,0.2665,b06_norm_group
+technique,IMRT,83,59,0.2626,0.2034,0.3241,b06_norm_group
+technique,VMAT,62,62,0.3039,0.2392,0.3686,b06_norm_group
+cohort,cohort 1,52,24,0.2242,0.1615,0.2892,b06_norm_group
+cohort,cohort 2,48,23,0.2171,0.1402,0.3047,b06_norm_group
+cohort,cohort 3,22,8,0.3726,0.2464,0.5093,b06_norm_group
+cohort,cohort 4,23,8,0.5376,0.3539,0.7232,b06_norm_group
+site,HaN,72,25,0.4203,0.2648,0.5851,b07_norm_layer
+site,Lung,73,38,0.1355,0.0763,0.2083,b07_norm_layer
+technique,IMRT,83,59,0.1334,0.0698,0.1939,b07_norm_layer
+technique,VMAT,62,62,0.408,0.2845,0.5383,b07_norm_layer
+cohort,cohort 1,52,24,0.1553,0.0672,0.2535,b07_norm_layer
+cohort,cohort 2,48,23,0.1389,0.0501,0.2402,b07_norm_layer
+cohort,cohort 3,22,8,0.5835,0.3473,0.9235,b07_norm_layer
+cohort,cohort 4,23,8,0.5083,0.1887,0.777,b07_norm_layer
+site,HaN,72,25,2.7678,2.2487,3.4922,b08_norm_batch
+site,Lung,73,38,0.8408,0.7322,0.9465,b08_norm_batch
+technique,IMRT,83,59,0.725,0.6397,0.8114,b08_norm_batch
+technique,VMAT,62,62,3.0303,2.3047,3.8221,b08_norm_batch
+cohort,cohort 1,52,24,1.1586,0.904,1.48,b08_norm_batch
+cohort,cohort 2,48,23,0.9879,0.7212,1.3292,b08_norm_batch
+cohort,cohort 3,22,8,3.6791,2.5389,5.3539,b08_norm_batch
+cohort,cohort 4,23,8,2.6481,2.227,2.957,b08_norm_batch
+site,HaN,72,25,28.5418,27.0445,29.8941,b09_norm_none
+site,Lung,73,38,18.8332,17.6881,19.8654,b09_norm_none
+technique,IMRT,83,59,22.9352,21.45,24.524,b09_norm_none
+technique,VMAT,62,62,22.5107,21.0699,24.0516,b09_norm_none
+cohort,cohort 1,52,24,21.1164,19.4961,22.9556,b09_norm_none
+cohort,cohort 2,48,23,19.3375,17.357,21.4091,b09_norm_none
+cohort,cohort 3,22,8,29.1019,27.6648,30.4985,b09_norm_none
+cohort,cohort 4,23,8,30.6047,28.7486,32.1934,b09_norm_none
+site,HaN,72,25,0.422,0.3176,0.5362,b10_film
+site,Lung,73,38,0.2966,0.2419,0.3606,b10_film
+technique,IMRT,83,59,0.3059,0.2476,0.3664,b10_film
+technique,VMAT,62,62,0.3824,0.3122,0.4563,b10_film
+cohort,cohort 1,52,24,0.2571,0.1875,0.3221,b10_film
+cohort,cohort 2,48,23,0.3124,0.2234,0.4082,b10_film
+cohort,cohort 3,22,8,0.4945,0.3521,0.6586,b10_film
+cohort,cohort 4,23,8,0.5636,0.3762,0.7415,b10_film
+site,HaN,72,25,0.51,0.413,0.6216,b11_site_decoders
+site,Lung,73,38,3.7221,3.1396,4.332,b11_site_decoders
+technique,IMRT,83,59,2.1024,1.7226,2.5089,b11_site_decoders
+technique,VMAT,62,62,2.618,2.0934,3.1834,b11_site_decoders
+cohort,cohort 1,52,24,2.3201,1.851,2.7206,b11_site_decoders
+cohort,cohort 2,48,23,3.9347,2.8863,5.0046,b11_site_decoders
+cohort,cohort 3,22,8,0.4579,0.3569,0.5512,b11_site_decoders
+cohort,cohort 4,23,8,0.5433,0.4178,0.6574,b11_site_decoders
+site,HaN,72,25,5.751,5.3976,6.1804,d01_train_frac_25
+site,Lung,73,38,8.5641,8.0144,9.1505,d01_train_frac_25
+technique,IMRT,83,59,7.2704,6.8401,7.742,d01_train_frac_25
+technique,VMAT,62,62,7.5105,6.9654,8.0751,d01_train_frac_25
+cohort,cohort 1,52,24,7.4355,6.9189,7.9441,d01_train_frac_25
+cohort,cohort 2,48,23,8.8955,7.9276,9.8096,d01_train_frac_25
+cohort,cohort 3,22,8,5.4609,5.1632,5.7427,d01_train_frac_25
+cohort,cohort 4,23,8,5.3096,5.0337,5.615,d01_train_frac_25
+site,HaN,72,25,2.0485,1.9121,2.2076,d02_train_frac_50
+site,Lung,73,38,2.8762,2.573,3.1557,d02_train_frac_50
+technique,IMRT,83,59,2.4473,2.25,2.6504,d02_train_frac_50
+technique,VMAT,62,62,2.5844,2.3624,2.8229,d02_train_frac_50
+cohort,cohort 1,52,24,2.2595,2.0611,2.4641,d02_train_frac_50
+cohort,cohort 2,48,23,3.2261,2.8371,3.603,d02_train_frac_50
+cohort,cohort 3,22,8,1.9883,1.7466,2.1985,d02_train_frac_50
+cohort,cohort 4,23,8,2.0217,1.8264,2.2103,d02_train_frac_50
+site,HaN,72,25,2.2373,1.9919,2.5839,d03_sites_han
+technique,IMRT,48,24,2.2258,1.958,2.6044,d03_sites_han
+technique,VMAT,24,24,2.2982,2.0482,2.5834,d03_sites_han
+cohort,cohort 1,12,4,2.8969,2.061,4.4499,d03_sites_han
+cohort,cohort 2,15,5,2.4296,1.9269,2.9968,d03_sites_han
+cohort,cohort 3,22,8,2.0344,1.8348,2.2128,d03_sites_han
+cohort,cohort 4,23,8,1.9903,1.7919,2.1786,d03_sites_han
+site,Lung,73,38,2.4031,2.1595,2.6553,d04_sites_lung
+technique,IMRT,35,35,2.4563,2.2043,2.7529,d04_sites_lung
+technique,VMAT,38,38,2.2734,2.0311,2.5237,d04_sites_lung
+cohort,cohort 1,40,20,1.9158,1.7033,2.1327,d04_sites_lung
+cohort,cohort 2,33,18,2.9446,2.6028,3.2747,d04_sites_lung
+site,HaN,72,25,0.1891,0.1244,0.2519,h01_lr3e-4
+site,Lung,73,38,0.1789,0.1372,0.2268,h01_lr3e-4
+technique,IMRT,83,59,0.1778,0.1351,0.2225,h01_lr3e-4
+technique,VMAT,62,62,0.1931,0.1392,0.2435,h01_lr3e-4
+cohort,cohort 1,52,24,0.1849,0.1238,0.2554,h01_lr3e-4
+cohort,cohort 2,48,23,0.1645,0.1046,0.2352,h01_lr3e-4
+cohort,cohort 3,22,8,0.1545,0.108,0.2062,h01_lr3e-4
+cohort,cohort 4,23,8,0.2585,0.1266,0.3855,h01_lr3e-4
+site,HaN,72,25,4.5077,4.211,4.8536,h02_lr3e-5
+site,Lung,73,38,7.0323,6.5948,7.5336,h02_lr3e-5
+technique,IMRT,83,59,5.8895,5.4999,6.3595,h02_lr3e-5
+technique,VMAT,62,62,6.0749,5.6131,6.5415,h02_lr3e-5
+cohort,cohort 1,52,24,5.9927,5.6106,6.4065,h02_lr3e-5
+cohort,cohort 2,48,23,7.2917,6.538,8.049,h02_lr3e-5
+cohort,cohort 3,22,8,4.3714,4.1161,4.599,h02_lr3e-5
+cohort,cohort 4,23,8,4.1766,3.8867,4.4886,h02_lr3e-5
+site,HaN,72,25,0.3835,0.3108,0.4769,h03_wd1e-4
+site,Lung,73,38,0.2452,0.1842,0.3147,h03_wd1e-4
+technique,IMRT,83,59,0.2777,0.2326,0.3279,h03_wd1e-4
+technique,VMAT,62,62,0.3247,0.2517,0.4189,h03_wd1e-4
+cohort,cohort 1,52,24,0.2158,0.1492,0.2884,h03_wd1e-4
+cohort,cohort 2,48,23,0.3007,0.2262,0.3831,h03_wd1e-4
+cohort,cohort 3,22,8,0.3432,0.2829,0.4123,h03_wd1e-4
+cohort,cohort 4,23,8,0.5083,0.3221,0.7427,h03_wd1e-4
+site,HaN,72,25,5.4778,5.1511,5.8978,h04_accum4
+site,Lung,73,38,8.397,7.8374,8.9749,h04_accum4
+technique,IMRT,83,59,7.0645,6.58,7.5838,h04_accum4
+technique,VMAT,62,62,7.2918,6.7436,7.8388,h04_accum4
+cohort,cohort 1,52,24,7.2258,6.7832,7.6941,h04_accum4
+cohort,cohort 2,48,23,8.6959,7.7823,9.6568,h04_accum4
+cohort,cohort 3,22,8,5.2478,5.0244,5.495,h04_accum4
+cohort,cohort 4,23,8,5.078,4.7148,5.4754,h04_accum4
+site,HaN,72,25,0.583,0.4261,0.7193,h05_sched_plateau
+site,Lung,73,38,0.4773,0.3914,0.5686,h05_sched_plateau
+technique,IMRT,83,59,0.481,0.3964,0.5679,h05_sched_plateau
+technique,VMAT,62,62,0.5776,0.4793,0.6691,h05_sched_plateau
+cohort,cohort 1,52,24,0.5028,0.4074,0.5982,h05_sched_plateau
+cohort,cohort 2,48,23,0.4608,0.3016,0.6262,h05_sched_plateau
+cohort,cohort 3,22,8,0.5525,0.3741,0.7622,h05_sched_plateau
+cohort,cohort 4,23,8,0.7032,0.4831,0.9675,h05_sched_plateau
+site,HaN,72,25,0.3835,0.3148,0.4791,h06_adam_no_wd
+site,Lung,73,38,0.2452,0.1823,0.3135,h06_adam_no_wd
+technique,IMRT,83,59,0.2777,0.2328,0.3228,h06_adam_no_wd
+technique,VMAT,62,62,0.3247,0.2514,0.4153,h06_adam_no_wd
+cohort,cohort 1,52,24,0.2158,0.1515,0.2954,h06_adam_no_wd
+cohort,cohort 2,48,23,0.3007,0.2235,0.3759,h06_adam_no_wd
+cohort,cohort 3,22,8,0.3432,0.2829,0.4077,h06_adam_no_wd
+cohort,cohort 4,23,8,0.5083,0.316,0.7405,h06_adam_no_wd
+site,HaN,72,25,2.7576,2.5443,2.9972,h07_top1_recipe
+site,Lung,73,38,4.5159,4.0814,4.9361,h07_top1_recipe
+technique,IMRT,83,59,3.6915,3.4153,4.0272,h07_top1_recipe
+technique,VMAT,62,62,3.82,3.4569,4.1829,h07_top1_recipe
+cohort,cohort 1,52,24,3.6217,3.3171,3.9208,h07_top1_recipe
+cohort,cohort 2,48,23,4.8044,4.1784,5.4502,h07_top1_recipe
+cohort,cohort 3,22,8,2.6594,2.3785,2.9558,h07_top1_recipe
+cohort,cohort 4,23,8,2.7311,2.4568,2.9793,h07_top1_recipe
+site,HaN,72,25,0.2846,0.2232,0.3407,w01_crop160
+site,Lung,73,38,0.2721,0.2133,0.3369,w01_crop160
+technique,IMRT,83,59,0.2424,0.1903,0.2905,w01_crop160
+technique,VMAT,62,62,0.306,0.2539,0.3608,w01_crop160
+cohort,cohort 1,52,24,0.2432,0.1631,0.3227,w01_crop160
+cohort,cohort 2,48,23,0.2914,0.2128,0.3658,w01_crop160
+cohort,cohort 3,22,8,0.2602,0.1959,0.3292,w01_crop160
+cohort,cohort 4,23,8,0.3542,0.2705,0.4413,w01_crop160
