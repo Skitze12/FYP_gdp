@@ -1,0 +1,8 @@
+_base_: [../base_batch_1.yaml, ../data/gdp_hmm_cached.yaml, ../models/unet3d.yaml]
+data:
+  beam_norm: none
+  ptv_channel_scale: 1.0
+  prompt_mode: tiled
+  prompt_n_ptv: const3
+  clip_max_rel_rx: null
+  ct_pad: zero
