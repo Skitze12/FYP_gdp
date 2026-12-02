@@ -1,6 +1,6 @@
 # Ablation study summary
 
-- **Models:** 47 runs found, 44 trained and evaluated, 42 arms with usable scores out of 49 registered (5 not started, 2 unfinished).
+- **Models:** 47 runs found, 44 trained and evaluated, 42 arms with usable scores out of 49 registered (5 not started, 1 unfinished).
 - **Reference:** main reference `baseline0`; 3 reference(s) in use: `baseline0` (39 arms), `a22_aug_shift` (1 arm), `a10_head_init_mask` (1 arm).
 - **Seed noise of the main reference:** 0.019 Gy; its score is 2.630 Gy.
 - **Verdicts:** 7 better, 32 worse, 2 unclear.
@@ -9,4 +9,4 @@
 - **Need confirmation (one seed each):** `a20_head_relu`. Re-run them with `--seeds 1 2` before trusting them.
 - **Lowest absolute score:** `a01_beam_p99` with 2.368 Gy (plans differ between arms that use only one site, so compare scores only within a table row).
 - **Not started:** `a11_head_scale9`, `a17_oar_binary`, `a18_ct_density`, `a19_prompt_onehot`, `a21_ptv_dist`.
-- **Unfinished:** `b03_mednext_s`, `b04_swin_unetr`.
+- **Unfinished:** `b03_mednext_s`.
