@@ -9,13 +9,16 @@ a07_clip_1p2_s0,a07_clip_1p2,0,A inputs,5,5,5.0,2.965311751977817,False,0.61,eva
 a08_head_init_s0,a08_head_init,0,B head,5,5,5.0,2.884634998199102,False,0.6,evaluated
 a09_head_mask_s0,a09_head_mask,0,B head,5,5,5.0,2.483692341559642,False,0.6,evaluated
 a10_head_init_mask_s0,a10_head_init_mask,0,B head,5,5,5.0,2.5644713640213013,False,0.6,evaluated
+a11_head_scale9_s0,a11_head_scale9,0,B head,5,5,5.0,2.9269998081632562,False,0.62,evaluated
 a12_loss_weighted_s0,a12_loss_weighted,0,C loss,5,5,5.0,2.635442050727638,False,0.62,evaluated
 a13_loss_l1_grad_s0,a13_loss_l1_grad,0,C loss,5,5,5.0,2.932949780612378,False,0.6,evaluated
 a14_loss_mse_s0,a14_loss_mse,0,C loss,5,5,5.0,2.9592320016912512,False,0.59,evaluated
 a15_loss_smooth_l1_s0,a15_loss_smooth_l1,0,C loss,5,5,5.0,2.9601181310576363,False,0.61,evaluated
 a16_loss_l1_masked_s0,a16_loss_l1_masked,0,C loss,5,5,5.0,2.483692341559642,False,0.59,evaluated
-a17_oar_binary_s0,a17_oar_binary,0,A inputs,0,5,,,False,,unfinished (0/5)
+a17_oar_binary_s0,a17_oar_binary,0,A inputs,5,5,5.0,2.951027968445339,False,0.6,evaluated
+a18_ct_density_s0,a18_ct_density,0,A inputs,5,5,5.0,3.611521116785101,False,0.64,evaluated
 a20_head_relu_s0,a20_head_relu,0,B head,5,5,5.0,2.639289776215682,False,0.59,evaluated
+a21_ptv_dist_s0,a21_ptv_dist,0,A inputs,0,5,,,False,,unfinished (0/5)
 a22_aug_shift_s0,a22_aug_shift,0,A inputs,5,5,5.0,3.071039377032099,False,0.6,evaluated
 a23_aug_shift_noise_s0,a23_aug_shift_noise,0,A inputs,5,5,5.0,3.085169593224654,False,0.6,evaluated
 a24_loss_struct_moment_s0,a24_loss_struct_moment,0,C loss,5,5,5.0,3.183538328151445,False,0.66,evaluated
