@@ -7,13 +7,14 @@ a05_prompt_nptv_true_s0,a05_prompt_nptv_true,0,A inputs,5,5,5.0,3.08404165264722
 a06_ct_air_s0,a06_ct_air,0,A inputs,5,5,5.0,2.911688154613649,False,0.59,evaluated
 a07_clip_1p2_s0,a07_clip_1p2,0,A inputs,5,5,5.0,2.965311751977817,False,0.61,evaluated
 a08_head_init_s0,a08_head_init,0,B head,5,5,5.0,2.884634998199102,False,0.6,evaluated
-a09_head_mask_s0,a09_head_mask,0,B head,5,5,5.0,2.483692341559642,False,0.6,"trained, not evaluated"
+a09_head_mask_s0,a09_head_mask,0,B head,5,5,5.0,2.483692341559642,False,0.6,evaluated
 a10_head_init_mask_s0,a10_head_init_mask,0,B head,5,5,5.0,2.5644713640213013,False,0.6,evaluated
 a12_loss_weighted_s0,a12_loss_weighted,0,C loss,5,5,5.0,2.635442050727638,False,0.62,evaluated
 a13_loss_l1_grad_s0,a13_loss_l1_grad,0,C loss,5,5,5.0,2.932949780612378,False,0.6,evaluated
 a14_loss_mse_s0,a14_loss_mse,0,C loss,5,5,5.0,2.9592320016912512,False,0.59,evaluated
 a15_loss_smooth_l1_s0,a15_loss_smooth_l1,0,C loss,5,5,5.0,2.9601181310576363,False,0.61,evaluated
 a16_loss_l1_masked_s0,a16_loss_l1_masked,0,C loss,5,5,5.0,2.483692341559642,False,0.59,evaluated
+a17_oar_binary_s0,a17_oar_binary,0,A inputs,0,5,,,False,,unfinished (0/5)
 a20_head_relu_s0,a20_head_relu,0,B head,5,5,5.0,2.639289776215682,False,0.59,evaluated
 a22_aug_shift_s0,a22_aug_shift,0,A inputs,5,5,5.0,3.071039377032099,False,0.6,evaluated
 a23_aug_shift_noise_s0,a23_aug_shift_noise,0,A inputs,5,5,5.0,3.085169593224654,False,0.6,evaluated
@@ -22,7 +23,7 @@ a25_loss_top1_like_s0,a25_loss_top1_like,0,C loss,5,5,5.0,2.675477226038237,Fals
 a26_oar_onehot_s0,a26_oar_onehot,0,A inputs,5,5,5.0,2.933320586745803,False,0.68,evaluated
 b01_unet_w32_s0,b01_unet_w32,0,D model,10,10,10.0,2.494162735906807,False,2.12,evaluated
 b02_unet_d5_s0,b02_unet_d5,0,D model,10,10,9.0,2.477322199054666,False,1.27,evaluated
-b03_mednext_s_s0,b03_mednext_s,0,D model,0,10,,,False,,unfinished (0/10)
+b03_mednext_s_s0,b03_mednext_s,0,D model,5,5,5.0,3.8944120374885762,False,2.98,evaluated
 b04_swin_unetr_s0,b04_swin_unetr,0,D model,5,5,5.0,2.67903908684447,False,4.45,evaluated
 b05_cascade3d_s0,b05_cascade3d,0,D model,10,10,10.0,2.618180566542857,False,1.36,evaluated
 b06_norm_group_s0,b06_norm_group,0,D model,5,5,5.0,2.9732433541401013,False,0.76,evaluated
