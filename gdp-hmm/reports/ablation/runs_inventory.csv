@@ -23,7 +23,7 @@ a26_oar_onehot_s0,a26_oar_onehot,0,A inputs,5,5,5.0,2.933320586745803,False,0.68
 b01_unet_w32_s0,b01_unet_w32,0,D model,10,10,10.0,2.494162735906807,False,2.12,evaluated
 b02_unet_d5_s0,b02_unet_d5,0,D model,10,10,9.0,2.477322199054666,False,1.27,evaluated
 b03_mednext_s_s0,b03_mednext_s,0,D model,0,10,,,False,,unfinished (0/10)
-b04_swin_unetr_s0,b04_swin_unetr,0,D model,5,5,5.0,2.67903908684447,False,4.45,"trained, not evaluated"
+b04_swin_unetr_s0,b04_swin_unetr,0,D model,5,5,5.0,2.67903908684447,False,4.45,evaluated
 b05_cascade3d_s0,b05_cascade3d,0,D model,10,10,10.0,2.618180566542857,False,1.36,evaluated
 b06_norm_group_s0,b06_norm_group,0,D model,5,5,5.0,2.9732433541401013,False,0.76,evaluated
 b07_norm_layer_s0,b07_norm_layer,0,D model,5,5,5.0,2.93977024587425,False,1.05,evaluated

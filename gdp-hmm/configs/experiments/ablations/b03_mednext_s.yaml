@@ -1,7 +1,8 @@
-# b03_mednext_s: MedNeXt-S (the organizers' backbone); needs nnunet_mednext installed
-# why: the official baseline architecture
+# b03_mednext_s: MedNeXt-S (the organizers' backbone), batch 1 x accumulation 2; needs nnunet_mednext installed
+# why: the official baseline architecture. Batch 2 does not fit in 20 GB, so batch 1 with accumulation keeps the effective batch at 2. Still out of memory? add --extra-opts model.params.checkpoint=true (block-wise activation checkpointing, needs the new mednext.py)
 # compare with: baseline0 (identical except for this change)
 _base_: [../baseline0.yaml]
 model:
   name: mednext
   params: {model_id: S, kernel_size: 3, deep_supervision: false}
+train: {batch_size: 1, accum_steps: 2}

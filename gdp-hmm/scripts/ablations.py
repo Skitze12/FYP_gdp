@@ -13,6 +13,7 @@ runs/<name>_s<seed>/eval_valid_best/metrics.csv (one dose score per validation p
 with the baseline PLAN BY PLAN (paired), and the confidence interval resamples PATIENTS (plans of one patient are not independent).
 """
 import argparse
+import shutil
 import subprocess
 import sys
 import time
@@ -239,7 +240,17 @@ def cmd_run(args):
             exp = f"{name}_s{seed}"; rd = RUNS / exp; t0 = time.time()
             print(f"\n=== {exp} ===")
             if (rd / EVAL_DIR / "summary.json").exists() and not args.force:
-                print("  already trained and evaluated -> skip"); continue
+                if is_trained(rd, args.epochs):
+                    print("  already trained and evaluated -> skip"); continue
+                h = history(rd)
+                done = int(h.epoch.max()) if len(h) else 0
+                print(f"  evaluated after {done} epochs, {args.epochs} requested -> continuing training from epoch {done + 1}, then evaluating again "
+                      f"(the old evaluation is kept as {EVAL_DIR}_ep{done})")
+                if not args.dry_run:
+                    archive = rd / f"{EVAL_DIR}_ep{done}"
+                    if archive.exists():
+                        shutil.rmtree(archive)
+                    (rd / EVAL_DIR).rename(archive)
             if not is_trained(rd, args.epochs) or args.force:
                 cmd = [sys.executable, "train.py", cfg, "--exp-name", exp]
                 cmd += ["--force"] if args.force else (["--resume"] if (rd / "last.pt").exists() else [])

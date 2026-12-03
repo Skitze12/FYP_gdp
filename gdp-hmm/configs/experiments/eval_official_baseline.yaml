@@ -6,3 +6,4 @@ _base_: [../base.yaml, ../data/gdp_hmm.yaml, ../models/mednext.yaml]
 model: {params: {model_id: B, kernel_size: 3}}      # <- check
 head: {act_sigmoid: true, scale_out: 10.0}          # <- check
 train: {amp: none}
+                                 
