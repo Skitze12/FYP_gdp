@@ -1,21 +1,21 @@
 arm,group,reference,seeds,ref_seeds,plans,patients,score,ref_score,delta,ci_low,ci_high,patients_improved,verdict
+a10_head_init_mask,B head,baseline0,1,3,145,63,2.3706,2.63,-0.2384,-0.2819,-0.1986,0.9841,BETTER
 a01_beam_p99,A inputs,baseline0,1,3,145,63,2.368,2.63,-0.2293,-0.2984,-0.171,0.9206,BETTER
 a12_loss_weighted,C loss,baseline0,1,3,145,63,2.3988,2.63,-0.2223,-0.2516,-0.1925,0.9524,BETTER
-b02_unet_d5,D model,baseline0,1,3,145,63,2.4216,2.63,-0.1975,-0.2365,-0.1635,0.9683,BETTER
-a09_head_mask,B head,baseline0,1,3,145,63,2.4363,2.63,-0.1772,-0.2139,-0.1413,0.9206,BETTER
+b02_unet_d5,D model,baseline0,1,3,145,63,2.4216,2.63,-0.1975,-0.2381,-0.1628,0.9683,BETTER
 a16_loss_l1_masked,C loss,baseline0,1,3,145,63,2.4363,2.63,-0.1772,-0.2133,-0.1427,0.9206,BETTER
-b01_unet_w32,D model,baseline0,1,3,145,63,2.4455,2.63,-0.174,-0.2079,-0.1346,0.9524,BETTER
-a10_head_init_mask,B head,baseline0,1,3,145,63,2.5121,2.63,-0.0979,-0.1423,-0.0575,0.746,BETTER
+a09_head_mask,B head,baseline0,1,3,145,63,2.4363,2.63,-0.1772,-0.2139,-0.1413,0.9206,BETTER
+b01_unet_w32,D model,baseline0,1,3,145,63,2.4455,2.63,-0.174,-0.2071,-0.1324,0.9524,BETTER
+a25_loss_top1_like,C loss,baseline0,1,3,145,63,2.4957,2.63,-0.1256,-0.1737,-0.0825,0.8413,BETTER
 b05_cascade3d,D model,baseline0,1,3,145,63,2.5543,2.63,-0.0649,-0.1009,-0.0319,0.7302,BETTER
-b04_swin_unetr,D model,baseline0,1,3,145,63,2.6276,2.63,-0.0066,-0.05,0.0376,0.4444,unclear (within seed noise)
 a23_aug_shift_noise,A inputs,a22_aug_shift,1,1,145,63,3.0185,3.0113,0.0117,-0.0108,0.0375,0.4603,unclear
-a20_head_relu,B head,a10_head_init_mask,1,1,145,63,2.581,2.5121,0.0525,0.0206,0.0856,0.254,WORSE (confirm)
+a20_head_relu,B head,a10_head_init_mask,1,1,145,63,2.4206,2.3706,0.0364,0.0036,0.0699,0.4286,WORSE (confirm)
 a08_head_init,B head,baseline0,1,3,145,63,2.8176,2.63,0.1789,0.0954,0.2979,0.1905,WORSE
 h01_lr3e-4,E optimisation,baseline0,1,3,145,63,2.8132,2.63,0.1829,0.1446,0.2238,0.1111,WORSE
 a03_ptv_scale,A inputs,baseline0,1,3,145,63,2.8557,2.63,0.2165,0.1711,0.2633,0.1111,WORSE
 a06_ct_air,A inputs,baseline0,1,3,145,63,2.857,2.63,0.2302,0.1926,0.2666,0.0159,WORSE
 a11_head_scale9,B head,baseline0,1,3,145,63,2.8703,2.63,0.2354,0.1898,0.2834,0.0952,WORSE
-a26_oar_onehot,A inputs,baseline0,1,3,145,63,2.8756,2.63,0.2435,0.1888,0.2946,0.0476,WORSE
+a26_oar_onehot,A inputs,baseline0,1,3,145,63,2.8756,2.63,0.2435,0.1905,0.295,0.0476,WORSE
 b07_norm_layer,D model,baseline0,1,3,145,63,2.886,2.63,0.2485,0.1683,0.3362,0.1587,WORSE
 a13_loss_l1_grad,C loss,baseline0,1,3,145,63,2.8791,2.63,0.2614,0.2079,0.3137,0.0635,WORSE
 a17_oar_binary,A inputs,baseline0,1,3,145,63,2.8889,2.63,0.2616,0.218,0.3093,0.0635,WORSE
@@ -34,7 +34,7 @@ a05_prompt_nptv_true,A inputs,baseline0,1,3,145,63,3.0312,2.63,0.4048,0.3514,0.4
 a24_loss_struct_moment,C loss,baseline0,1,3,145,63,3.1167,2.63,0.4797,0.4137,0.5463,0.0317,WORSE
 h05_sched_plateau,E optimisation,baseline0,1,3,145,63,3.1581,2.63,0.5192,0.4346,0.602,0.0317,WORSE
 a18_ct_density,A inputs,baseline0,1,3,145,63,3.5627,2.63,0.9732,0.8479,1.1099,0.0,WORSE
-b03_mednext_s,D model,baseline0,1,3,145,63,3.8248,2.63,1.154,1.0408,1.2685,0.0,WORSE
+b03_mednext_s,D model,baseline0,1,3,145,63,3.8248,2.63,1.154,1.0433,1.2814,0.0,WORSE
 b08_norm_batch,D model,baseline0,1,3,145,63,4.3511,2.63,1.6055,1.3018,1.9726,0.0,WORSE
 a21_ptv_dist,A inputs,baseline0,1,3,145,63,4.5584,2.63,2.0167,1.8099,2.2245,0.0,WORSE
 d03_sites_han,F data,baseline0,1,3,72,25,5.2309,2.981,2.2373,1.9897,2.5382,0.0,WORSE
