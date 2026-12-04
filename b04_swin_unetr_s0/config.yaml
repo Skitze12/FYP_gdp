@@ -1,0 +1,90 @@
+seed: 0
+exp_name: b04_swin_unetr_s0
+output_root: runs
+device: cuda
+train:
+  epochs: 10
+  batch_size: 1
+  accum_steps: 2
+  lr: 0.0001
+  weight_decay: 1.0e-05
+  optimizer: adamw
+  betas:
+  - 0.9
+  - 0.999
+  scheduler:
+    name: cosine
+    warmup_epochs: 1
+    min_lr: 1.0e-06
+  amp: bf16
+  grad_clip: 1.0
+  log_every: 20
+  limit_batches: null
+  max_epochs_this_run: null
+val:
+  every: 1
+  batch_size: 1
+  metric: dose_score
+  mode: min
+  metrics:
+  - dose_score
+  limit_batches: null
+checkpoint:
+  save_every: 1
+head:
+  act_sigmoid: true
+  scale_out: 10.0
+loss:
+- name: l1
+  weight: 1.0
+data:
+  name: gdp_hmm_cached
+  cache_dir: cache/c128x128x208
+  in_size:
+  - 128
+  - 128
+  - 208
+  out_size:
+  - 128
+  - 128
+  - 208
+  splits:
+    train: train
+    valid: valid
+    test: test
+  dose_div_factor: 10
+  norm_oar: true
+  CatStructures: false
+  beam_norm: none
+  ptv_channel_scale: 1.0
+  prompt_mode: tiled
+  prompt_n_ptv: const3
+  clip_max_rel_rx: null
+  exclude_ids:
+  - 0522c0009+9Ag+MOS_29166
+  num_workers: 4
+  debug_n: null
+  ct_pad: zero
+model:
+  name: swin_unetr
+  params:
+    base_channels: 16
+    depth: 4
+    norm: instance
+    dropout: 0.0
+    feature_size: 24
+    img_size:
+    - 128
+    - 128
+    - 208
+    depths:
+    - 2
+    - 2
+    - 2
+    - 2
+    num_heads:
+    - 3
+    - 6
+    - 12
+    - 24
+    use_checkpoint: true

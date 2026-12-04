@@ -1,0 +1,8 @@
+{
+  "model": "swin_unetr",
+  "run": "C:\\Users\\23K-0649\\Desktop\\gdp_hmm\\gdp-hmm\\runs\\b04_swin_unetr_s0",
+  "ckpt": "best",
+  "split": "valid",
+  "n_cases": 12,
+  "dose_score": 3.079253097375234
+}

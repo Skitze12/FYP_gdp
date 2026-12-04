@@ -1,0 +1,8 @@
+{
+  "model": "swin_unetr",
+  "run": "runs\\b04_swin_unetr_s0",
+  "ckpt": "best",
+  "split": "valid",
+  "n_cases": 148,
+  "dose_score": 2.6790390868444702
+}
