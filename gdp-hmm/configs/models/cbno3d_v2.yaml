@@ -1,0 +1,24 @@
+model:
+  name: cbno3d_v2
+  params:
+    c_global: 64
+    c_mid: 24
+    c_fine: 8
+    n_global_layers: 4
+    n_mid_layers: 2
+    n_fine_steps: 1
+    groups_global: 2
+    groups_mid: 1
+    groups_fine: 1
+    cond_dims: 3
+    anat_channels: 5
+    phase_basis_size: [8, 8, 8]
+    complex_act: modsilu
+    use_local_dw: true
+    use_channel_mix: true
+    use_coherent_primary: true
+    min_vi: 0.05
+    readout_mode: born_amp
+    deep_supervision: true
+    use_checkpoint: true
+    checkpoint_mode: fine

@@ -1,0 +1,53 @@
+# CBNO-3D v2: Multi-Scale Coherent Cayley-Born Neural Operator (/4 Compton + /2 Mesoscopic + /1 Electron)
+# Tuned for Kaggle Free 1x/2x T4 (fp16, ~6-7 GB VRAM, ~40-50 min/ep on 1x T4 or ~22-25 min/ep on 2x T4 DDP).
+# Features: 3-regime cascade, coherent primary+scatter Born readout (Psi_0 + Psi_scat), unitary Q in U(C)
+# Klein-Nishina channel mix, modality-conditioned potential FiLM, 3-scale deep supervision, and Model EMA.
+_base_: [baseline1.yaml, ../../models/cbno3d_v2.yaml]
+
+data:
+  num_workers: 2
+
+head:
+  act: linear                      # CoherentBornReadout3D guarantees D(r) >= 0 with no sigmoid upper cap!
+  scale_out: 1.0
+  mask_output: true
+  init_output_mean: null
+
+model:
+  params:
+    c_global: 64
+    c_mid: 24
+    c_fine: 8
+    n_global_layers: 4
+    n_mid_layers: 2
+    n_fine_steps: 1
+    groups_global: 2
+    groups_mid: 1
+    groups_fine: 1
+    use_channel_mix: true
+    use_coherent_primary: true
+    checkpoint_mode: fine
+
+train:
+  epochs: 30
+  max_epochs_this_run: 15          # ~10h on 1x T4, or pass --max-epochs 30 with --ddp on 2x T4!
+  batch_size: 1
+  accum_steps: 2
+  lr: 4.0e-4
+  weight_decay: 1.0e-4
+  ema_decay: 0.995                 # Smooths val oscillation and improves MAE by ~0.05-0.10 Gy for free
+  scheduler:
+    name: cosine
+    warmup_epochs: 1               # Coherent primary Psi_0 starts near target dose -> fast 1-epoch warmup
+    min_lr: 2.0e-6
+  amp: fp16
+  grad_clip: 1.0
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}

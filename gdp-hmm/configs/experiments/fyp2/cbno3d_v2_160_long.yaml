@@ -1,0 +1,35 @@
+# CBNO-3D v2 Full-FOV 160x160x224 Long Convergence Run (Workstation 24GB+ / Multi-Session)
+_base_: [cbno3d_v2_128_kaggle_t4.yaml]
+
+data:
+  cache_dir: cache/c160x160x224
+  num_workers: 4
+
+model:
+  params:
+    c_global: 80
+    c_mid: 32
+    c_fine: 12
+    n_global_layers: 5
+    n_mid_layers: 2
+    n_fine_steps: 2
+    groups_global: 2
+    groups_mid: 2
+    groups_fine: 1
+    checkpoint_mode: mid
+
+train:
+  epochs: 120
+  max_epochs_this_run: null
+  batch_size: 1
+  accum_steps: 2
+  lr: 3.0e-4
+  ema_decay: 0.998
+  scheduler:
+    name: cosine_restarts
+    warmup_epochs: 2
+    T_0: 30
+    T_mult: 1
+    min_lr: 2.0e-6
+  amp: bf16
+  grad_clip: 1.0

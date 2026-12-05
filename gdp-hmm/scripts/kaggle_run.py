@@ -48,10 +48,20 @@ def _stream_prefixed(pipe, prefix):
         pipe.close()
 
 
-def build_cmd(exp_name, cfg_path, args, amp_mode):
+def build_cmd(exp_name, cfg_path, args, amp_mode, ddp_world=1):
     run_dir = Path(args.out) / exp_name
-    cmd = [
-        sys.executable, str(ROOT / "train.py"), str(cfg_path),
+    if ddp_world > 1:
+        launcher = [
+            sys.executable, "-m", "torch.distributed.run",
+            "--standalone", f"--nproc_per_node={ddp_world}",
+            str(ROOT / "train.py"),
+        ]
+        accum = max(1, 2 // ddp_world)  # 2x T4 * bs=1 * accum=1 => exact effective batch size 2!
+    else:
+        launcher = [sys.executable, str(ROOT / "train.py")]
+        accum = 2
+    cmd = launcher + [
+        str(cfg_path),
         "--exp-name", exp_name,
         "--opts",
         f"output_root={args.out}",
@@ -60,7 +70,7 @@ def build_cmd(exp_name, cfg_path, args, amp_mode):
         f"data.num_workers={args.workers}",
         f"train.amp={amp_mode}",
         "train.batch_size=1",
-        "train.accum_steps=2",
+        f"train.accum_steps={accum}",
     ]
     if args.epochs is not None:
         cmd.append(f"train.epochs={args.epochs}")
@@ -93,13 +103,14 @@ def main():
     p.add_argument("--max-epochs", type=int, default=10, help="Epochs to run this Kaggle session (default: 10)")
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--amp", default="auto", choices=("auto", "fp16", "bf16", "none"))
+    p.add_argument("--ddp", action="store_true", help="Train a single --exp across ALL detected GPUs via DDP (2x faster!)")
     p.add_argument("--smoke", action="store_true", help="40-plan 10-batch 1-epoch preflight check")
     p.add_argument("--extra-opts", nargs="*", default=[], help="Extra key=val overrides")
     args = p.parse_args()
 
     n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
     amp_mode = detect_amp() if args.amp == "auto" else args.amp
-    print(f"[kaggle_run] GPUs detected: {n_gpus} | AMP: {amp_mode} | Cache: {args.cache}")
+    print(f"[kaggle_run] GPUs detected: {n_gpus} | AMP: {amp_mode} | DDP: {args.ddp} | Cache: {args.cache}")
     for i in range(n_gpus):
         props = torch.cuda.get_device_properties(i)
         print(f"  GPU {i}: {props.name} ({props.total_memory / 1e9:.1f} GB)")
@@ -112,7 +123,14 @@ def main():
         jobs.append((name, cfg))
 
     os.makedirs(args.out, exist_ok=True)
-    if len(jobs) > 1 and n_gpus >= len(jobs):
+    if args.ddp and n_gpus >= 2:
+        for name, cfg in jobs:
+            cmd = build_cmd(name, cfg, args, amp_mode, ddp_world=n_gpus)
+            print(f"[kaggle_run] Launching DDP ({n_gpus} GPUs): $ {' '.join(cmd)}")
+            rc = subprocess.call(cmd, cwd=ROOT)
+            if rc != 0:
+                sys.exit(rc)
+    elif len(jobs) > 1 and n_gpus >= len(jobs):
         print(f"[kaggle_run] Launching {len(jobs)} jobs in PARALLEL across {n_gpus} GPUs...")
         procs = []
         threads = []
