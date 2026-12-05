@@ -1,0 +1,6 @@
+# Phase-2 Negative Control: Phase-Breaking CReLU in k-space (tests Hypothesis H3: phase preservation matters)
+_base_: [hcf_unet3d_v1.yaml]
+
+model:
+  params:
+    complex_act: crelu

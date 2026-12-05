@@ -1,0 +1,35 @@
+# Phase-3 Full Convergence Leaderboard Contender:
+# HCF-MedNeXt3D (init_filters=24, gradient checkpointing) on full-coverage 160x160x224 cache,
+# 200 epochs with CosineAnnealingWarmRestarts (T_0=50 -> 4 natural cycles for checkpoint soup/ensembling),
+# 8x physics-safe axial augmentation + full clinical & complex-Fourier supervision.
+_base_: [hcf_mednext_128_screen.yaml]
+
+data:
+  cache_dir: cache/c160x160x224
+  in_size: [160, 160, 224]
+  out_size: [160, 160, 224]
+  augment:
+    shift: 10
+    flip_hw: true
+    ct_noise: 0.015
+
+model:
+  params:
+    init_filters: 24
+    deep_supervision: true
+    use_checkpoint: true
+
+train:
+  epochs: 200
+  batch_size: 1
+  accum_steps: 2
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  scheduler:
+    name: cosine_restarts
+    warmup_epochs: 2
+    T_0_epochs: 50
+    T_mult: 1
+    min_lr: 1.0e-6
+  amp: bf16
+  grad_clip: 1.0

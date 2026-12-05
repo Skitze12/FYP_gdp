@@ -39,10 +39,20 @@ def build_scheduler(cfg, optimizer, steps_per_epoch):
     total = max(1, int(t.epochs) * steps_per_epoch)
     warmup = int(float(s.get("warmup_epochs", 0)) * steps_per_epoch)
     min_ratio = float(s.get("min_lr", 0.0)) / float(t.lr)
+    t0_steps = max(1, int(float(s.get("T_0_epochs", max(1, int(t.epochs) // 3))) * steps_per_epoch))
+    t_mult = max(1, int(s.get("T_mult", 1)))
 
     def lr_lambda(step):
         if warmup > 0 and step < warmup:
             return (step + 1) / warmup
+        if name == "cosine_restarts":
+            rem = step - warmup
+            cur_len = t0_steps
+            while rem >= cur_len:
+                rem -= cur_len
+                cur_len *= t_mult
+            pos = rem / max(1, cur_len)
+            return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * pos))
         progress = min(1.0, (step - warmup) / max(1, total - warmup))
         if name == "constant":
             return 1.0

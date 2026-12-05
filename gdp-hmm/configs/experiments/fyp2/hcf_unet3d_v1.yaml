@@ -1,0 +1,10 @@
+# Phase-2 Core Novel Architecture: HCF-UNet3D (same loss & training recipe as baseline1 for pure architectural proof)
+_base_: [baseline1.yaml, ../../models/hcf_unet3d.yaml]
+
+model:
+  params:
+    spectral_mode: complex
+    complex_act: modsilu
+    use_film: true
+    radial_mod: true
+    use_skip_gate: true

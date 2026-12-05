@@ -1,0 +1,35 @@
+# CBNO-3D Full Convergence Leaderboard Contender (160x160x224 zero-truncation crop, 200 epochs, Cosine Warm Restarts)
+_base_: [cbno3d_128_screen.yaml]
+
+data:
+  cache_dir: cache/c160x160x224
+  in_size: [160, 160, 224]
+  out_size: [160, 160, 224]
+  augment:
+    shift: 10
+    flip_hw: true
+    ct_noise: 0.015
+
+model:
+  params:
+    c_scat: 48
+    c_fine: 20
+    n_born_layers: 8
+    n_fine_steps: 2
+    groups: 1
+    use_checkpoint: true
+
+train:
+  epochs: 200
+  batch_size: 1
+  accum_steps: 2
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  scheduler:
+    name: cosine_restarts
+    warmup_epochs: 2
+    T_0_epochs: 50
+    T_mult: 1
+    min_lr: 1.0e-6
+  amp: bf16
+  grad_clip: 1.0

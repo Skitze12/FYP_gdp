@@ -1,0 +1,7 @@
+# Phase-2 Input-Domain Ablation: Spatial Complex-Beam Lifting Stem (anatomy=Re, beam/angle/prompt=Im)
+_base_: [hcf_unet3d_v1.yaml]
+
+model:
+  params:
+    use_complex_stem: true
+    anat_channels: 5

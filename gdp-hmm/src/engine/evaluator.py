@@ -13,6 +13,8 @@ def save_prediction(save_dir, case_id, pred_b, batch, b, cfg):
     """Official format (see baseline inference.py): ``<id>_pred.npy`` on the ORIGINAL grid, in Gy.
     Falls back to the cropped grid (``<id>.npy``) for datasets without ori_img_size / ori_isocenter."""
     div = float(cfg.data.get("dose_div_factor", 10))
+    if bool(cfg.get("val", {}).get("mask_export_body", False)) and "body" in batch:
+        pred_b = pred_b * (batch["body"][b, 0] > 0.5).to(pred_b.dtype)
     if "ori_img_size" in batch and "ori_isocenter" in batch:
         x = pred_b[None, None].float()
         in_size, out_size = list(cfg.data.in_size), list(cfg.data.out_size)

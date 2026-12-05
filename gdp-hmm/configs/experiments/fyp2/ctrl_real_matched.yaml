@@ -1,0 +1,8 @@
+# Phase-2 Scientific Control: Parameter-Matched Real Spatial Residual U-Net3D-d5
+# Matches HCF-UNet3D's extra parameters, FiLM conditioning, and residual structure WITHOUT FFT or the complex plane.
+_base_: [baseline1.yaml, ../../models/hcf_unet3d.yaml]
+
+model:
+  params:
+    spectral_mode: real_matched
+    use_skip_gate: false

@@ -1,0 +1,17 @@
+# Phase-3 Fast Screening: Lightweight HCF-MedNeXt3D (init_filters=16, 128x128x208, 30 epochs)
+_base_: [hcf_unet3d_fftloss.yaml, ../../models/hcf_mednext3d.yaml]
+
+model:
+  params:
+    init_filters: 16
+    deep_supervision: true
+    use_checkpoint: false
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.3, key: pred_ds1, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.15, key: pred_ds2, params: {threshold: 0.5}}

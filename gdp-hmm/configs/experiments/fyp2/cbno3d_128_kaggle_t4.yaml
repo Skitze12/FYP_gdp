@@ -1,0 +1,23 @@
+# CBNO-3D pre-tuned for Kaggle Free 15 GB NVIDIA T4 (Turing sm_75 -> amp: fp16, bs=1 accum=2, checkpoint ON)
+# Override data.cache_dir=/kaggle/input/<your-cache-dataset> when launching on Kaggle.
+_base_: [cbno3d_128_screen.yaml]
+
+data:
+  num_workers: 2
+
+model:
+  params:
+    c_scat: 32
+    c_fine: 16
+    n_born_layers: 6
+    n_fine_steps: 2
+    groups: 1
+    use_checkpoint: true
+
+train:
+  epochs: 30
+  max_epochs_this_run: 10          # Fits comfortably inside Kaggle's 12h session limit; use --resume next session
+  batch_size: 1
+  accum_steps: 2
+  amp: fp16                        # T4 supports fp16 TensorCores (no bf16); FFT/complex layers auto-run in fp32/c64
+  grad_clip: 1.0

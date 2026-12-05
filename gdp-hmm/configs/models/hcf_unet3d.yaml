@@ -1,0 +1,23 @@
+model:
+  name: hcf_unet3d
+  params:
+    base_channels: 16
+    depth: 5
+    norm: instance
+    dropout: 0.0
+    max_channels: 320
+    cond_dims: 3
+    min_spectral_stage: 2
+    spectral_mode: complex
+    complex_act: modsilu
+    spec_ratio: 0.5
+    basis_size: [8, 8, 8]
+    bottleneck_basis_size: [4, 4, 4]
+    groups: 8
+    use_film: true
+    radial_mod: true
+    fft_pad: 0
+    alpha_init: 0.1
+    use_skip_gate: true
+    use_complex_stem: false
+    deep_supervision: false

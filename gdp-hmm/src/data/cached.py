@@ -131,8 +131,8 @@ class CachedGDPHMMDataset(Dataset):
         self.extra = list(cfg.get("extra_channels", []) or [])
         self.aug = dict(cfg.get("augment", None) or {})
         for k in self.aug:
-            if k not in ("shift", "ct_noise"):
-                raise ValueError(f"cfg.data.augment: unknown key '{k}' (allowed: shift, ct_noise)")
+            if k not in ("shift", "ct_noise", "flip_hw", "flip_h", "flip_w", "rot90_hw"):
+                raise ValueError(f"cfg.data.augment: unknown key '{k}' (allowed: shift, ct_noise, flip_hw, flip_h, flip_w, rot90_hw)")
         for e in self.extra:
             if e != "dist_ptv":
                 raise ValueError(f"cfg.data.extra_channels: unknown channel '{e}' (allowed: dist_ptv)")
@@ -148,8 +148,28 @@ class CachedGDPHMMDataset(Dataset):
         return len(self.man)
 
     def _augment(self, data, label, body, extras=()):
-        """Train-time augmentation on the whole stack, so every channel, the label and the body mask move together."""
+        """Train-time augmentation on the whole stack, so every channel, the label and the body mask move together.
+
+        Note on axis geometry: cached arrays are ordered (Z, Y, X) = (D, H, W). Axial flips along Y (-2) and X (-1)
+        preserve both voxel grid dimensions and beam/angle physics (since beam_plate and angle_plate flip identically).
+        90-degree axial rotations in (Y, X) are applied only when H == W.
+        """
         rng = np.random.default_rng()                                        # fresh OS entropy: every DataLoader worker draws different numbers
+        if self.aug.get("flip_hw") or self.aug.get("flip_h"):
+            if rng.random() < 0.5:
+                data, label, body = np.flip(data, axis=-2), np.flip(label, axis=-2), np.flip(body, axis=-2)
+                extras = tuple(np.flip(e, axis=-2) for e in extras)
+        if self.aug.get("flip_hw") or self.aug.get("flip_w"):
+            if rng.random() < 0.5:
+                data, label, body = np.flip(data, axis=-1), np.flip(label, axis=-1), np.flip(body, axis=-1)
+                extras = tuple(np.flip(e, axis=-1) for e in extras)
+        if self.aug.get("rot90_hw") and data.shape[-2] == data.shape[-1]:
+            k = int(rng.integers(0, 4))
+            if k:
+                data = np.rot90(data, k=k, axes=(-2, -1))
+                label = np.rot90(label, k=k, axes=(-2, -1))
+                body = np.rot90(body, k=k, axes=(-2, -1))
+                extras = tuple(np.rot90(e, k=k, axes=(-2, -1)) for e in extras)
         s = int(self.aug.get("shift", 0))
         if s > 0:
             dz, dy, dx = (int(rng.integers(-s, s + 1)) for _ in range(3))

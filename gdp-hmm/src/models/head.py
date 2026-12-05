@@ -43,8 +43,8 @@ class ModelWithHead(nn.Module):
         if act is None:                                      # old interface: act_sigmoid True/False
             act = "sigmoid" if act_sigmoid else "linear"
         act = str(act).lower()
-        if act not in ("sigmoid", "relu", "linear"):
-            raise ValueError(f"head.act must be sigmoid, relu or linear, got '{act}'")
+        if act not in ("sigmoid", "relu", "softplus", "linear"):
+            raise ValueError(f"head.act must be sigmoid, relu, softplus or linear, got '{act}'")
         self.act = act
         act_sigmoid = act == "sigmoid"
         self.act_sigmoid = act_sigmoid
@@ -59,6 +59,11 @@ class ModelWithHead(nn.Module):
             if not 0.0 < frac < 1.0:
                 raise ValueError(f"init_output_mean {mean} must lie strictly between 0 and scale_out {self.scale_out}")
             value = math.log(frac / (1.0 - frac))                 # logit: sigmoid(value) * scale_out == mean
+        elif self.act == "softplus":
+            if frac <= 0.0:
+                raise ValueError(f"init_output_mean {mean} must be > 0 for softplus")
+            beta = 2.0
+            value = math.log(math.expm1(beta * frac)) / beta      # softplus(value, beta=2) * scale_out == mean
         else:
             value = frac
         n = 0
@@ -86,6 +91,8 @@ class ModelWithHead(nn.Module):
                     v = torch.sigmoid(v)
                 elif self.act == "relu":
                     v = torch.relu(v)
+                elif self.act == "softplus":
+                    v = torch.nn.functional.softplus(v, beta=2.0)
                 v = v * self.scale_out
                 if body is not None:
                     v = v * body.to(v.dtype)

@@ -1,0 +1,17 @@
+model:
+  name: cbno3d
+  params:
+    c_scat: 48
+    c_fine: 20
+    n_born_layers: 6
+    n_fine_steps: 2
+    groups: 1
+    cond_dims: 3
+    anat_channels: 5
+    phase_basis_size: [8, 8, 8]
+    complex_act: modsilu
+    use_local_dw: true
+    min_vi: 0.05
+    readout_mode: born_amp
+    deep_supervision: true
+    use_checkpoint: true

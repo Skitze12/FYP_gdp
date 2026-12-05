@@ -1,0 +1,9 @@
+# Phase-2 Full Novel Architecture + Complex Fourier Spectral Loss (Charbonnier complex L1 + log1p magnitude)
+_base_: [hcf_unet3d_v1.yaml]
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}

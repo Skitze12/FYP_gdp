@@ -1,0 +1,6 @@
+# Phase-2 Activation Ablation: Phase-Selective ComplexCardioid vs Phase-Preserving ModSiLU
+_base_: [hcf_unet3d_v1.yaml]
+
+model:
+  params:
+    complex_act: cardioid

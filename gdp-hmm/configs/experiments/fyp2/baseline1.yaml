@@ -1,0 +1,54 @@
+# FYP-2 Phase-1 Stacked Cohort-Free Anchor (baseline1):
+# Combines FYP-1 proven orthogonal winners (beam_p99 + ct_pad air + cohort-free onehot prompt
+# + body-masked bias-init head + depth-5 U-Net + lr=3e-4) + exact Official Metric-1 evaluation & loss.
+_base_: [../../base.yaml, ../../data/gdp_hmm_cached.yaml, ../../models/unet3d.yaml]
+
+data:
+  beam_norm: p99
+  ptv_channel_scale: 1.0
+  prompt_mode: onehot             # [isVMAT, is_HaN, is_Lung] — ZERO cohort ID leakage on Cohort 5!
+  ct_pad: air
+  clip_max_rel_rx: null
+  augment:
+    shift: 8
+    flip_hw: true
+
+model:
+  params:
+    base_channels: 16
+    depth: 5
+    norm: instance
+
+head:
+  act: sigmoid
+  scale_out: 9.0
+  mask_output: true
+  init_output_mean: 0.86
+
+train:
+  epochs: 30
+  batch_size: 2
+  accum_steps: 1
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  optimizer: adamw
+  scheduler:
+    name: cosine
+    warmup_epochs: 2
+    min_lr: 1.0e-6
+  amp: bf16
+  grad_clip: 1.0
+
+val:
+  every: 1
+  batch_size: 1
+  metric: dose_score_official
+  mode: min
+  metrics: [dose_score_official, dose_score]
+  mask_export_body: true
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}

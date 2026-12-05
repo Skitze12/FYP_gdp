@@ -1,0 +1,26 @@
+# CBNO-3D (Complex Cayley-Born Radiative-Planning Neural Operator) — 30-Epoch Head-to-Head vs baseline1 & HCF-UNet3D
+# Zero U-Net, zero MedNeXt, zero encoder-decoder pooling; Born-rule non-negative readout (linear head * Body).
+_base_: [baseline1.yaml, ../../models/cbno3d.yaml]
+
+head:
+  act: linear                      # CBNO-3D BornReadout3D already guarantees D(r) >= 0 with no sigmoid upper cap!
+  scale_out: 1.0
+  mask_output: true
+  init_output_mean: null
+
+train:
+  epochs: 30
+  batch_size: 1
+  accum_steps: 2
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  amp: bf16
+  grad_clip: 1.0
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.25, key: pred_scat, params: {threshold: 0.5}}
