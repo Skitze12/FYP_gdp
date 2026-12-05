@@ -28,7 +28,13 @@ class OfficialMetric1Loss(nn.Module):
     def forward(self, pred, target, batch):
         pred = pred.float()
         target = target.float()
-        body = batch["body"] > 0.5
+        body_raw = batch["body"]
+        if pred.shape[-3:] != target.shape[-3:]:
+            # Native multi-scale deep supervision (/2, /4): downsample target & body to pred's grid (8x-64x faster!)
+            target = torch.nn.functional.adaptive_avg_pool3d(target, pred.shape[-3:])
+            body = torch.nn.functional.adaptive_avg_pool3d(body_raw.float(), pred.shape[-3:]) > 0.5
+        else:
+            body = body_raw > 0.5
         ref_mask = (target > self.threshold) & body
         union_mask = ((target > self.threshold) | (pred > self.threshold)) & body
         err = (pred - target).abs() * union_mask.to(pred.dtype)

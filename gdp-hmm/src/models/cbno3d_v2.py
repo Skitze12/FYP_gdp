@@ -499,9 +499,7 @@ class CBNO3Dv2(nn.Module):
         nn.init.normal_(self.lift_gm_i.weight, 0.0, std_gm)
 
         # Regime II: Mesoscopic Heterogeneous Scattering (/2)
-        self.init_prop_m = UnitaryMultiGroupPropagator3D(
-            c_mid, cond_dims=cond_dims, phase_basis_size=phase_basis_size, use_channel_mix=False
-        )
+        # (No redundant init_prop_m: lifted /4 field already underwent 5 global 3D FFTs, and mid_layers[0] runs /2 FFT immediately)
         self.mid_layers = nn.ModuleList(
             [
                 CayleyBornV2Layer3D(
@@ -612,8 +610,8 @@ class CBNO3Dv2(nn.Module):
             um_r, um_i = up_m.chunk(2, dim=0)
 
             # 3. Regime II: Mesoscopic Heterogeneous Scattering on /2 grid (c_mid=24)
-            phi_src_m = self.init_prop_m(torch.complex(srm + um_r, sim + um_i), cond, ckpt_symbol=True)
-            msr, msi = phi_src_m.real, phi_src_m.imag
+            msr = srm + um_r
+            msi = sim + um_i
             mpr, mpi = msr, msi
             ckpt_m = self.checkpoint_mode in ("all", "mid")
             for layer in self.mid_layers:
@@ -631,17 +629,17 @@ class CBNO3Dv2(nn.Module):
             for step in self.fine_steps:
                 pf_r, pf_i = self._run_fine(step, pf_r, pf_i, vr_f, vi_f, conv_dtype)
 
-            # 5. Coherent Born-Rule Readout (Psi_0 + Psi_scat) + 3-Scale Deep Supervision
+            # 5. Coherent Born-Rule Readout (Psi_0 + Psi_scat) + Native-Resolution 3-Scale Deep Supervision (/1, /2, /4)
             pred = self.readout.forward_ri(pf_r, pf_i, psi0=psi0_f, conv_dtype=conv_dtype)
             out = {"pred": crop_to(pred, orig_size)}
 
             if self.deep_supervision and self.mid_readout is not None and self.global_readout is not None:
+                mid_orig = tuple(max(1, s // 2) for s in orig_size)
+                glob_orig = tuple(max(1, s // 4) for s in orig_size)
                 pred_m = self.mid_readout.forward_ri(pm_r, pm_i, psi0=psi0_m, conv_dtype=conv_dtype)
-                pred_m = F.interpolate(pred_m, size=full_dhw, mode="trilinear", align_corners=False)
-                out["pred_mid"] = crop_to(pred_m, orig_size)
+                out["pred_mid"] = crop_to(pred_m, mid_orig)
 
                 pred_g = self.global_readout.forward_ri(pg_r, pg_i, psi0=psi0_g, conv_dtype=conv_dtype)
-                pred_g = F.interpolate(pred_g, size=full_dhw, mode="trilinear", align_corners=False)
-                out["pred_global"] = crop_to(pred_g, orig_size)
+                out["pred_global"] = crop_to(pred_g, glob_orig)
 
         return out

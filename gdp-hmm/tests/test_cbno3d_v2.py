@@ -173,8 +173,8 @@ def test_configs_params_and_real_crop_shapes():
         with torch.no_grad():
             o = m({"data": x, "cond": cond})
         assert o["pred"].shape == (1, 1, *shape)
-        assert o["pred_mid"].shape == (1, 1, *shape)
-        assert o["pred_global"].shape == (1, 1, *shape)
+        assert o["pred_mid"].shape == (1, 1, *(s // 2 for s in shape))
+        assert o["pred_global"].shape == (1, 1, *(s // 4 for s in shape))
         assert torch.isfinite(o["pred"]).all() and o["pred"].min().item() >= 0.0
         print(f"  PASS full real crop shape: {shape}")
 

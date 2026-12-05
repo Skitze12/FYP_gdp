@@ -95,6 +95,10 @@ class ModelWithHead(nn.Module):
                     v = torch.nn.functional.softplus(v, beta=2.0)
                 v = v * self.scale_out
                 if body is not None:
-                    v = v * body.to(v.dtype)
+                    if body.shape[-3:] == v.shape[-3:]:
+                        v = v * body.to(v.dtype)
+                    else:
+                        b_ds = torch.nn.functional.adaptive_avg_pool3d(body.float(), v.shape[-3:])
+                        v = v * (b_ds > 0.5).to(v.dtype)
                 out[k] = v
         return out
