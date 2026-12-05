@@ -1,6 +1,11 @@
 #!/usr/bin/env python
-"""10-second CUDA speed & VRAM micro-profiler for CBNO-3D on Kaggle T4 (128x128x208, fp16)."""
+"""15-second CUDA speed & VRAM micro-profiler for CBNO-3D on Kaggle T4 (128x128x208, fp16).
+
+Runs each checkpoint_mode in an isolated subprocess so an OOM in one mode never leaks GPU VRAM into the next.
+Also prints a sub-layer forward+backward breakdown (FFT vs DWConv3d vs FFN vs ComplexFFTLoss).
+"""
 import argparse
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -21,7 +26,7 @@ def sync():
         torch.cuda.synchronize()
 
 
-def bench(checkpoint_mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: int, iters: int = 3):
+def _bench_single(mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: int, iters: int = 3):
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if dev.type == "cuda":
         torch.backends.cudnn.benchmark = True
@@ -40,15 +45,15 @@ def bench(checkpoint_mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: i
         n_born_layers=n_born,
         n_fine_steps=n_fine,
         groups=1,
-        use_checkpoint=(checkpoint_mode != "none"),
-        checkpoint_mode=checkpoint_mode,
+        use_checkpoint=(mode != "none"),
+        checkpoint_mode=mode,
     ).to(dev)
     fft_loss = ComplexFFTLoss().to(dev)
     m1_loss = OfficialMetric1Loss().to(dev)
     opt = torch.optim.AdamW(m.parameters(), lr=3e-4)
     scaler = torch.amp.GradScaler("cuda") if dev.type == "cuda" else None
 
-    # Warmup (lets cuDNN benchmark pick fastest kernels)
+    # Warmup (cuDNN benchmark)
     for _ in range(2):
         opt.zero_grad(set_to_none=True)
         with torch.autocast(dev.type, dtype=torch.float16, enabled=(dev.type == "cuda")):
@@ -62,8 +67,9 @@ def bench(checkpoint_mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: i
             loss.backward()
             opt.step()
     sync()
+    if dev.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
 
-    # Timed full train steps
     times = []
     for _ in range(iters):
         opt.zero_grad(set_to_none=True)
@@ -82,79 +88,103 @@ def bench(checkpoint_mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: i
         sync()
         times.append(time.perf_counter() - t0)
 
-    # Stage breakdown (1 step)
-    opt.zero_grad(set_to_none=True)
-    parts = {}
-    with torch.autocast(dev.type, dtype=torch.float16, enabled=(dev.type == "cuda")):
-        conv_dtype = _active_amp_dtype(dev.type)
-        sync(); t0 = time.perf_counter()
-        x_pad, orig = pad_to_multiple(x, 32)
-        (vr_f, vi_f), (vr_s, vi_s) = m.potential_enc(x_pad)
-        s_fine, s_scat = m.source_enc(x_pad)
-        sync(); parts["1_enc_fwd"] = time.perf_counter() - t0
-
-        with torch.autocast(dev.type, enabled=False):
-            t0 = time.perf_counter()
-            phi_src = m.init_prop(s_scat, cond)
-            sync(); parts["2_init_prop"] = time.perf_counter() - t0
-
-            t0 = time.perf_counter()
-            phi = phi_src
-            for idx, layer in enumerate(m.born_layers):
-                phi = m._run_born(idx, layer, phi, vr_s, vi_s, phi_src, cond, conv_dtype)
-            sync(); parts["3_born_fwd"] = time.perf_counter() - t0
-
-            t0 = time.perf_counter()
-            eps_out = (torch.nn.functional.softplus(m.log_eps_out) + 0.1).view(1, -1, 1, 1, 1)
-            psi_scat = _inverse_preconditioner(phi, vr_s, vi_s, eps_out)
-            lr_s, li_s = _complex_conv_pair(m.lift_r, m.lift_i, psi_scat.real, psi_scat.imag, conv_dtype=conv_dtype)
-            up_ri = torch.nn.functional.interpolate(
-                torch.cat([lr_s, li_s], dim=0), size=x_pad.shape[-3:], mode="trilinear", align_corners=False
-            )
-            lr, li = up_ri.chunk(2, dim=0)
-            psi_fine = torch.complex(lr + s_fine.real, li + s_fine.imag)
-            sync(); parts["4_lift_fwd"] = time.perf_counter() - t0
-
-            t0 = time.perf_counter()
-            for step in m.fine_steps:
-                psi_fine = m._run_fine(step, psi_fine, vr_f, vi_f, conv_dtype)
-            sync(); parts["5_fine_fwd"] = time.perf_counter() - t0
-
-            t0 = time.perf_counter()
-            pred = crop_to(m.readout(psi_fine, conv_dtype=conv_dtype), orig)
-            sync(); parts["6_readout_fwd"] = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    loss = m1_loss(pred, tgt, {"body": body}) + 0.15 * fft_loss(pred, tgt, {"body": body})
-    sync(); parts["7_loss_fwd"] = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    loss.backward()
-    sync(); parts["8_backward"] = time.perf_counter() - t0
-
-    avg_s = sum(times) / len(times)
     peak_gb = torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0
+    avg_s = sum(times) / len(times)
     est_min = avg_s * 2727 / 60.0
-    print(f"\n=== checkpoint_mode={checkpoint_mode} (c_scat={c_scat}, c_fine={c_fine}, born={n_born}, fine={n_fine}) ===")
-    print(f"Step time: {avg_s:.3f} s/batch  |  Est. 1 epoch (2727 batches): {est_min:.1f} min  |  Peak VRAM: {peak_gb:.2f} GB")
-    tot = sum(parts.values())
-    for k, v in parts.items():
-        print(f"  {k:14s}: {v*1000:7.1f} ms ({100*v/tot:5.1f}%)")
+    print(f"\n=== checkpoint_mode={mode} (c_scat={c_scat}, c_fine={c_fine}, born={n_born}, fine={n_fine}) ===")
+    print(f"Step time: {avg_s:.3f} s/batch  |  Est. 1 epoch (2727): {est_min:.1f} min  |  Peak VRAM: {peak_gb:.2f} GB")
+
+    # Isolated sub-op fwd+bwd micro-benchmark on 1 Born layer + 1 Fine step + FFT loss
+    if mode == "all":
+        print("\n--- Sub-op Forward+Backward Timing (fp16 AMP, isolated) ---")
+        conv_dtype = torch.float16 if dev.type == "cuda" else None
+
+        def _time_op(label, fn):
+            fn()
+            sync()
+            t0 = time.perf_counter()
+            for _ in range(3):
+                fn()
+            sync()
+            ms = (time.perf_counter() - t0) * 1000.0 / 3.0
+            print(f"  {label:30s}: {ms:7.1f} ms")
+
+        z_s = torch.complex(
+            torch.randn((1, c_scat, 64, 64, 112), device=dev),
+            torch.randn((1, c_scat, 64, 64, 112), device=dev),
+        ).requires_grad_(True)
+        z_f = torch.complex(
+            torch.randn((1, c_fine, 128, 128, 224), device=dev),
+            torch.randn((1, c_fine, 128, 128, 224), device=dev),
+        ).requires_grad_(True)
+        layer0 = m.born_layers[0]
+        fine0 = m.fine_steps[0]
+
+        def _op_prop():
+            m.zero_grad(set_to_none=True)
+            y = layer0.propagator(z_s, cond)
+            y.real.sum().backward()
+
+        def _op_born_dw():
+            m.zero_grad(set_to_none=True)
+            y = layer0.local_dw(z_s, conv_dtype=conv_dtype)
+            y.real.sum().backward()
+
+        def _op_born_ffn():
+            m.zero_grad(set_to_none=True)
+            y = layer0.ffn(z_s, conv_dtype=conv_dtype)
+            y.real.sum().backward()
+
+        def _op_fine_dw():
+            m.zero_grad(set_to_none=True)
+            y = fine0.dw(z_f, conv_dtype=conv_dtype)
+            y.real.sum().backward()
+
+        def _op_fine_ffn():
+            m.zero_grad(set_to_none=True)
+            y = fine0.ffn(z_f, conv_dtype=conv_dtype)
+            y.real.sum().backward()
+
+        def _op_fftloss():
+            p = torch.randn((1, 1, 128, 128, 208), device=dev, requires_grad=True)
+            l = fft_loss(p, tgt, {"body": body})
+            l.backward()
+
+        _time_op("1x Born Propagator (FFT+sym)", _op_prop)
+        _time_op("1x Born ComplexDWConv3d (/2)", _op_born_dw)
+        _time_op("1x Born ComplexFFN3d (/2)", _op_born_ffn)
+        _time_op("1x Fine ComplexDWConv3d (/1)", _op_fine_dw)
+        _time_op("1x Fine ComplexFFN3d (/1)", _op_fine_ffn)
+        _time_op("1x ComplexFFTLoss (128x128x208)", _op_fftloss)
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--modes", nargs="+", default=["fine", "half", "all"])
+    p.add_argument("--modes", nargs="+", default=["all", "half", "fine"])
+    p.add_argument("--single-mode", default=None)
     p.add_argument("--c-scat", type=int, default=32)
     p.add_argument("--c-fine", type=int, default=8)
     p.add_argument("--n-born", type=int, default=6)
     p.add_argument("--n-fine", type=int, default=2)
     args = p.parse_args()
-    for mode in args.modes:
+
+    if args.single_mode is not None:
         try:
-            bench(mode, args.c_scat, args.c_fine, args.n_born, args.n_fine)
+            _bench_single(args.single_mode, args.c_scat, args.c_fine, args.n_born, args.n_fine)
         except torch.OutOfMemoryError as e:
-            print(f"\n=== checkpoint_mode={mode} === OOM: {e}")
+            print(f"\n=== checkpoint_mode={args.single_mode} === OOM: {e}")
+        return
+
+    for mode in args.modes:
+        cmd = [
+            sys.executable, __file__,
+            "--single-mode", mode,
+            "--c-scat", str(args.c_scat),
+            "--c-fine", str(args.c_fine),
+            "--n-born", str(args.n_born),
+            "--n-fine", str(args.n_fine),
+        ]
+        subprocess.call(cmd)
 
 
 if __name__ == "__main__":

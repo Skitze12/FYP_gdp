@@ -13,7 +13,7 @@ model:
     n_fine_steps: 2
     groups: 1
     use_checkpoint: true
-    checkpoint_mode: fine            # Checkpoint full-res /1 fine_steps only (avoids recomputing 3D Born FFTs!)
+    checkpoint_mode: half            # Checkpoint fine_steps + half of Born layers (safe VRAM; verify with profile_cbno3d.py)
 
 train:
   epochs: 30

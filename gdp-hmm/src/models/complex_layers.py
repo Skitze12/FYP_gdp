@@ -236,21 +236,25 @@ class BlockDiagComplexLinear(nn.Module):
     def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
         b, c, d, h, w = z.shape
         g, gd = self.groups, self.group_dim
-        z_cat = torch.cat([z.real, z.imag], dim=0)
         wr = self.weight_r.reshape(c, gd, 1, 1, 1)
         wi = self.weight_i.reshape(c, gd, 1, 1, 1)
-        if conv_dtype is not None and conv_dtype != z_cat.dtype:
+        if conv_dtype is not None and conv_dtype != z.real.dtype:
+            z_cat = torch.cat([z.real.to(conv_dtype), z.imag.to(conv_dtype)], dim=0)
             with torch.autocast(device_type=z.device.type, dtype=conv_dtype, enabled=True):
                 u = F.conv3d(z_cat, wr, groups=g)
                 v = F.conv3d(z_cat, wi, groups=g)
-            u, v = u.float(), v.float()
+            u_r, u_i = u.chunk(2, dim=0)
+            v_r, v_i = v.chunk(2, dim=0)
+            out_r = (u_r - v_i).float() + self.bias_r.view(1, -1, 1, 1, 1)
+            out_i = (u_i + v_r).float() + self.bias_i.view(1, -1, 1, 1, 1)
         else:
+            z_cat = torch.cat([z.real, z.imag], dim=0)
             u = F.conv3d(z_cat, wr, groups=g)
             v = F.conv3d(z_cat, wi, groups=g)
-        u_r, u_i = u.chunk(2, dim=0)
-        v_r, v_i = v.chunk(2, dim=0)
-        out_r = (u_r - v_i) + self.bias_r.view(1, -1, 1, 1, 1)
-        out_i = (u_i + v_r) + self.bias_i.view(1, -1, 1, 1, 1)
+            u_r, u_i = u.chunk(2, dim=0)
+            v_r, v_i = v.chunk(2, dim=0)
+            out_r = (u_r - v_i) + self.bias_r.view(1, -1, 1, 1, 1)
+            out_i = (u_i + v_r) + self.bias_i.view(1, -1, 1, 1, 1)
         return torch.complex(out_r, out_i)
 
 
