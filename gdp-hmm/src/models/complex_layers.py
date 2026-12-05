@@ -10,10 +10,57 @@ Engineering guarantees:
   strictly finite at ``z = 0``.
 """
 import math
+import os
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+def _maybe_compile(fn):
+    """Compile a pure elementwise CUDA helper with TorchInductor when available, else return eager fn."""
+    if os.environ.get("CBNO_NO_COMPILE", "0") == "1" or not torch.cuda.is_available():
+        return fn
+    if not hasattr(torch, "compile"):
+        return fn
+    try:
+        return torch.compile(fn)
+    except Exception:  # noqa: BLE001
+        return fn
+
+
+def _modsilu_fp16_eager(zr: torch.Tensor, zi: torch.Tensor, bias: torch.Tensor):
+    zr_s = zr.clamp(-32.0, 32.0)
+    zi_s = zi.clamp(-32.0, 32.0)
+    mag = torch.sqrt(zr_s.square() + zi_s.square() + 1e-4)
+    gate = torch.sigmoid(mag + bias.to(zr.dtype).view(1, -1, 1, 1, 1))
+    return zr * gate, zi * gate
+
+
+def _modsilu_fp32_eager(zr: torch.Tensor, zi: torch.Tensor, bias: torch.Tensor, eps_sq: float):
+    mag = torch.sqrt(zr.square() + zi.square() + eps_sq)
+    gate = torch.sigmoid(mag + bias.to(zr.dtype).view(1, -1, 1, 1, 1))
+    return zr * gate, zi * gate
+
+
+def _rmsnorm_ri_eager(zr: torch.Tensor, zi: torch.Tensor, weight: torch.Tensor, eps: float):
+    ms = (zr.square() + zi.square()).mean(dim=(-3, -2, -1), keepdim=True)
+    scale = weight.view(1, -1, 1, 1, 1) * torch.rsqrt(ms + eps)
+    return zr * scale, zi * scale
+
+
+_modsilu_fp16_fn = None
+_modsilu_fp32_fn = None
+_rmsnorm_ri_fn = None
+
+
+def _get_compiled_elementwise():
+    global _modsilu_fp16_fn, _modsilu_fp32_fn, _rmsnorm_ri_fn
+    if _modsilu_fp16_fn is None:
+        _modsilu_fp16_fn = _maybe_compile(_modsilu_fp16_eager)
+        _modsilu_fp32_fn = _maybe_compile(_modsilu_fp32_eager)
+        _rmsnorm_ri_fn = _maybe_compile(_rmsnorm_ri_eager)
+    return _modsilu_fp16_fn, _modsilu_fp32_fn, _rmsnorm_ri_fn
 
 
 def complex_abs(z: torch.Tensor, eps_sq: float = 1e-8) -> torch.Tensor:
@@ -39,19 +86,10 @@ class ModSiLU(nn.Module):
         self.eps_sq = float(eps_sq)
 
     def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor):
+        f16, f32, _ = _get_compiled_elementwise()
         if zr.dtype == torch.float16:
-            # Overflow-safe & z=0 NaN-free fp16 path: sigmoid(mag+b) == 1 for mag >= 32,
-            # while unclamped (zr, zi) * gate preserves exact complex phase everywhere.
-            zr_s = zr.clamp(-32.0, 32.0)
-            zi_s = zi.clamp(-32.0, 32.0)
-            mag = torch.sqrt(zr_s.square() + zi_s.square() + 1e-4)
-            b = self.bias.to(zr.dtype).view(1, -1, 1, 1, 1)
-            gate = torch.sigmoid(mag + b)
-            return zr * gate, zi * gate
-        mag = torch.sqrt(zr.square() + zi.square() + self.eps_sq)
-        b = self.bias.to(zr.dtype).view(1, -1, 1, 1, 1)
-        gate = torch.sigmoid(mag + b)
-        return zr * gate, zi * gate
+            return f16(zr, zi, self.bias)
+        return f32(zr, zi, self.bias, self.eps_sq)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         yr, yi = self.forward_ri(z.real, z.imag)
@@ -145,9 +183,8 @@ class ComplexRMSNorm(nn.Module):
         self.eps = float(eps)
 
     def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor, out_dtype=None):
-        ms = (zr.square() + zi.square()).mean(dim=(-3, -2, -1), keepdim=True)
-        scale = self.weight.view(1, -1, 1, 1, 1) * torch.rsqrt(ms + self.eps)
-        yr, yi = zr * scale, zi * scale
+        _, _, rms_fn = _get_compiled_elementwise()
+        yr, yi = rms_fn(zr, zi, self.weight, self.eps)
         if out_dtype is not None and out_dtype != yr.dtype:
             return yr.to(out_dtype), yi.to(out_dtype)
         return yr, yi
@@ -274,16 +311,10 @@ class BlockDiagComplexLinear(nn.Module):
         zr_c = zr if zr.dtype == dt else zr.to(dt)
         zi_c = zi if zi.dtype == dt else zi.to(dt)
         z_cat = torch.cat([zr_c.reshape(b, c, n), zi_c.reshape(b, c, n)], dim=0)
-        if g == 1:
-            # Single cuBLAS TensorCore GEMM (zero cuDNN 3D workspace!)
-            W = torch.cat([self.weight_r.reshape(c, c), self.weight_i.reshape(c, c)], dim=0).to(dt)
-            uv = torch.matmul(W, z_cat)  # (2B, 2C, N)
-            u, v = uv.chunk(2, dim=1)
-        else:
-            wr = self.weight_r.reshape(c, gd, 1).to(dt)
-            wi = self.weight_i.reshape(c, gd, 1).to(dt)
-            u = F.conv1d(z_cat, wr, groups=g)
-            v = F.conv1d(z_cat, wi, groups=g)
+        wr = self.weight_r.reshape(c, gd, 1).to(dt)
+        wi = self.weight_i.reshape(c, gd, 1).to(dt)
+        u = F.conv1d(z_cat, wr, groups=g)
+        v = F.conv1d(z_cat, wi, groups=g)
         u_r, u_i = u.chunk(2, dim=0)
         v_r, v_i = v.chunk(2, dim=0)
         out_r = (u_r - v_i).reshape(b, c, d, h, w)

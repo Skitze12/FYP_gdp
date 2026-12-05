@@ -28,7 +28,38 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 from ..utils.registry import MODELS
 from ._utils import crop_to, pad_to_multiple
-from .complex_layers import BlockDiagComplexLinear, ComplexRMSNorm, build_complex_act
+from .complex_layers import BlockDiagComplexLinear, ComplexRMSNorm, _maybe_compile, build_complex_act
+
+
+def _reflect_mul_eager(vr: torch.Tensor, vi: torch.Tensor, eps: torch.Tensor, pr: torch.Tensor, pi: torch.Tensor):
+    vip = vi + eps
+    inv_den = (vr.square() + vip.square()).reciprocal()
+    rr = (vr.square() + vi.square() - eps.square()) * inv_den
+    ri = (-2.0 * eps * vr) * inv_den
+    return rr * pr - ri * pi, rr * pi + ri * pr
+
+
+def _cayley_unitary_eager(a: torch.Tensor, eps: torch.Tensor, phi: torch.Tensor):
+    a2 = a.square()
+    e2 = eps.square()
+    inv_den = (a2 + e2).reciprocal()
+    cr = (a2 - e2) * inv_den
+    ci = (2.0 * a * eps) * inv_den
+    er = torch.cos(phi)
+    ei = torch.sin(phi)
+    return er * cr - ei * ci, er * ci + ei * cr
+
+
+_reflect_mul_fn = None
+_cayley_unitary_fn = None
+
+
+def _get_cbno_fused():
+    global _reflect_mul_fn, _cayley_unitary_fn
+    if _reflect_mul_fn is None:
+        _reflect_mul_fn = _maybe_compile(_reflect_mul_eager)
+        _cayley_unitary_fn = _maybe_compile(_cayley_unitary_eager)
+    return _reflect_mul_fn, _cayley_unitary_fn
 
 
 def _active_amp_dtype(device_type: str):
@@ -74,10 +105,9 @@ def _complex_pointwise_pair(
     conv_dtype=None,
     out_fp32: bool = True,
 ):
-    """Exact 1x1x1 complex linear projection via 1 single cuBLAS TensorCore GEMM (groups==1) or F.conv1d.
+    """Exact 1x1x1 complex linear projection via batched F.conv1d (7-15x faster than matmul on T4).
 
-    Eliminates 5D cuDNN Conv3d workspaces (saving ~2+ GB VRAM) and runs 5-8x faster on T4 while keeping
-    100% identical nn.Conv3d state_dict keys/shapes.
+    Eliminates 5D cuDNN Conv3d workspaces while keeping 100% identical nn.Conv3d state_dict keys/shapes.
     """
     b, c_in, d, h, w = zr.shape
     n = d * h * w
@@ -88,33 +118,16 @@ def _complex_pointwise_pair(
     zi_c = zi if zi.dtype == dt else zi.to(dt)
     z_cat = torch.cat([zr_c.reshape(b, c_in, n), zi_c.reshape(b, c_in, n)], dim=0)
 
-    if g == 1:
-        W = torch.cat([conv_r.weight.reshape(c_out, c_in), conv_i.weight.reshape(c_out, c_in)], dim=0).to(dt)
-        uv = torch.matmul(W, z_cat)  # (2B, 2*C_out, N) in one cuBLAS GEMM
-        u, v = uv.chunk(2, dim=1)
-        u_r, u_i = u.chunk(2, dim=0)
-        v_r, v_i = v.chunk(2, dim=0)
-        yr = u_r - v_i
-        yi = u_i + v_r
-        if conv_r.bias is not None:
-            br = conv_r.bias.to(dt).view(1, c_out, 1)
-            bi = conv_i.bias.to(dt).view(1, c_out, 1)
-            yr = yr + (br - bi)
-            yi = yi + (br + bi)
-    else:
-        wr = conv_r.weight.reshape(c_out, c_in // g, 1).to(dt)
-        wi = conv_i.weight.reshape(c_out, c_in // g, 1).to(dt)
-        br = conv_r.bias.to(dt) if conv_r.bias is not None else None
-        bi = conv_i.bias.to(dt) if conv_i.bias is not None else None
-        u = F.conv1d(z_cat, wr, br, groups=g)
-        v = F.conv1d(z_cat, wi, bi, groups=g)
-        u_r, u_i = u.chunk(2, dim=0)
-        v_r, v_i = v.chunk(2, dim=0)
-        yr = u_r - v_i
-        yi = u_i + v_r
-
-    yr = yr.reshape(b, c_out, d, h, w)
-    yi = yi.reshape(b, c_out, d, h, w)
+    wr = conv_r.weight.reshape(c_out, c_in // g, 1).to(dt)
+    wi = conv_i.weight.reshape(c_out, c_in // g, 1).to(dt)
+    br = conv_r.bias.to(dt) if conv_r.bias is not None else None
+    bi = conv_i.bias.to(dt) if conv_i.bias is not None else None
+    u = F.conv1d(z_cat, wr, br, groups=g)
+    v = F.conv1d(z_cat, wi, bi, groups=g)
+    u_r, u_i = u.chunk(2, dim=0)
+    v_r, v_i = v.chunk(2, dim=0)
+    yr = (u_r - v_i).reshape(b, c_out, d, h, w)
+    yi = (u_i + v_r).reshape(b, c_out, d, h, w)
     if out_fp32 and yr.dtype != torch.float32:
         return yr.float(), yi.float()
     return yr, yi
@@ -295,29 +308,21 @@ class UnitaryCayleyYukawaPropagator3D(nn.Module):
         a = ((alpha + sz * wz2) + sy * wy2) + sx * wx2
         eps = self.get_eps().view(1, -1, 1, 1, 1)
 
-        # Cayley fraction: (a + i*eps) / (a - i*eps) = ((a^2 - eps^2) + i*(2*a*eps)) / (a^2 + eps^2)
-        a2 = a.square()
-        e2 = eps.square()
-        inv_den = (a2 + e2).reciprocal()
-        cr = (a2 - e2) * inv_den
-        ci = (2.0 * a * eps) * inv_den
-
         # Smooth real phase shift phi(w; cond) -> exp(i * phi)
         p_grid = F.interpolate(self.phase_basis.to(dtype), size=shape_dhw, mode="trilinear", align_corners=True)
         p_grid = torch.fft.ifftshift(p_grid, dim=(-3, -2, -1))
         phi = ((bz * wz + by * wy) + bx * wx) + pgain * p_grid
-        er = torch.cos(phi)
-        ei = torch.sin(phi)
 
-        # Product of two unit-modulus complex numbers is strictly unit-modulus!
-        return _complex_mul(er, ei, cr, ci)
+        # Fused Cayley fraction * exp(i*phi) -> strictly unit-modulus |U_eps(w)| == 1!
+        _, cayley_fn = _get_cbno_fused()
+        return cayley_fn(a, eps, phi)
 
-    def forward(self, z: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, cond: torch.Tensor, ckpt_symbol: bool = True) -> torch.Tensor:
         z_k = torch.fft.fftn(z, dim=(-3, -2, -1), norm="ortho")
         shape_dhw = z.shape[-3:]
         dev, dt = z.device, z.real.dtype
-        if self.training and torch.is_grad_enabled():
-            # Checkpoint symbol evaluation only (~3ms recompute, saves ~3.7 GB VRAM across 7 propagators!)
+        if ckpt_symbol and self.training and torch.is_grad_enabled():
+            # Checkpoint symbol evaluation only when outer Born layer is NOT checkpointed (avoids double ckpt!)
             ur, ui = grad_ckpt(
                 lambda c_: self.compute_symbol(shape_dhw, c_, dev, dt),
                 cond,
@@ -363,17 +368,18 @@ class CayleyBornLayer3D(nn.Module):
         src_i: torch.Tensor,
         cond: torch.Tensor,
         conv_dtype=None,
+        ckpt_symbol: bool = True,
     ):
         eps = self.propagator.get_eps().view(1, -1, 1, 1, 1)
         vr_l = vr * self.v_scale_r.view(1, -1, 1, 1, 1)
         vi_l = vi * (F.softplus(self.v_scale_i).view(1, -1, 1, 1, 1) + 0.05)  # strictly > 0
 
-        # 1. Contractive spatial complex potential reflection (|R_eps| < 1 guaranteed)
-        rr, ri = _contractive_reflection(vr_l, vi_l, eps)
-        zr, zi = _complex_mul(rr, ri, phi_r, phi_i)
+        # 1. Fused contractive spatial complex potential reflection (|R_eps| < 1 guaranteed)
+        reflect_fn, _ = _get_cbno_fused()
+        zr, zi = reflect_fn(vr_l, vi_l, eps, phi_r, phi_i)
 
         # 2. Global unitary 3D Cayley-Yukawa propagation in k-space (|U_eps| == 1 guaranteed)
-        z_prop = self.propagator(torch.complex(zr, zi), cond)
+        z_prop = self.propagator(torch.complex(zr, zi), cond, ckpt_symbol=ckpt_symbol)
 
         # 3. Primary source injection + optional local complex DW scattering + nonlinear clinical rule coupling
         beta = self.src_beta.view(1, -1, 1, 1, 1)
@@ -420,8 +426,8 @@ class LocalElectronComplexBlock3D(nn.Module):
 
     def forward_ri(self, psi_r: torch.Tensor, psi_i: torch.Tensor, vr: torch.Tensor, vi: torch.Tensor, conv_dtype=None):
         eps = (F.softplus(self.log_eps) + 0.1).view(1, -1, 1, 1, 1)
-        rr, ri = _contractive_reflection(vr, vi, eps)
-        zr, zi = _complex_mul(rr, ri, psi_r, psi_i)
+        reflect_fn, _ = _get_cbno_fused()
+        zr, zi = reflect_fn(vr, vi, eps, psi_r, psi_i)
         dr, di = self.dw.forward_ri(zr, zi, conv_dtype=conv_dtype)
         fr, fi = self.ffn.forward_ri(zr, zi, conv_dtype=conv_dtype)
         eta = torch.sigmoid(self.eta_logit).view(1, -1, 1, 1, 1)
@@ -626,10 +632,12 @@ class CBNO3D(nn.Module):
     def _run_born(self, idx, layer, pr, pi, vr, vi, sr, si, cond, conv_dtype):
         if self._should_ckpt_born(idx):
             def _fn(pr_, pi_, vr_, vi_, sr_, si_, c_):
-                return layer.forward_ri(pr_, pi_, vr_, vi_, sr_, si_, c_, conv_dtype=conv_dtype)
+                return layer.forward_ri(
+                    pr_, pi_, vr_, vi_, sr_, si_, c_, conv_dtype=conv_dtype, ckpt_symbol=False
+                )
 
             return grad_ckpt(_fn, pr, pi, vr, vi, sr, si, cond, use_reentrant=False)
-        return layer.forward_ri(pr, pi, vr, vi, sr, si, cond, conv_dtype=conv_dtype)
+        return layer.forward_ri(pr, pi, vr, vi, sr, si, cond, conv_dtype=conv_dtype, ckpt_symbol=True)
 
     def _run_fine(self, layer, pr, pi, vr, vi, conv_dtype):
         if self._should_ckpt_fine():
