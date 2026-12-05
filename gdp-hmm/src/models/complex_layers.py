@@ -38,11 +38,24 @@ class ModSiLU(nn.Module):
         self.bias = nn.Parameter(torch.full((channels,), float(init_bias)))
         self.eps_sq = float(eps_sq)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        mag = complex_abs(z, self.eps_sq)
-        b = self.bias.view(1, -1, 1, 1, 1)
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor):
+        if zr.dtype == torch.float16:
+            # Overflow-safe & z=0 NaN-free fp16 path: sigmoid(mag+b) == 1 for mag >= 32,
+            # while unclamped (zr, zi) * gate preserves exact complex phase everywhere.
+            zr_s = zr.clamp(-32.0, 32.0)
+            zi_s = zi.clamp(-32.0, 32.0)
+            mag = torch.sqrt(zr_s.square() + zi_s.square() + 1e-4)
+            b = self.bias.to(zr.dtype).view(1, -1, 1, 1, 1)
+            gate = torch.sigmoid(mag + b)
+            return zr * gate, zi * gate
+        mag = torch.sqrt(zr.square() + zi.square() + self.eps_sq)
+        b = self.bias.to(zr.dtype).view(1, -1, 1, 1, 1)
         gate = torch.sigmoid(mag + b)
-        return torch.complex(z.real * gate, z.imag * gate)
+        return zr * gate, zi * gate
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        yr, yi = self.forward_ri(z.real, z.imag)
+        return torch.complex(yr, yi)
 
 
 class ModReLU(nn.Module):
@@ -56,11 +69,16 @@ class ModReLU(nn.Module):
         self.bias = nn.Parameter(torch.full((channels,), float(init_bias)))
         self.eps_sq = float(eps_sq)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        mag = complex_abs(z, self.eps_sq)
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor):
+        eps_sq = 1e-4 if zr.dtype == torch.float16 else self.eps_sq
+        mag = torch.sqrt(zr.float().square() + zi.float().square() + eps_sq)
         b = self.bias.view(1, -1, 1, 1, 1)
-        scale = F.relu(mag + b) / mag
-        return torch.complex(z.real * scale, z.imag * scale)
+        scale = (F.relu(mag + b) / mag).to(zr.dtype)
+        return zr * scale, zi * scale
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        yr, yi = self.forward_ri(z.real, z.imag)
+        return torch.complex(yr, yi)
 
 
 class ComplexCardioid(nn.Module):
@@ -77,16 +95,24 @@ class ComplexCardioid(nn.Module):
         self.phi = nn.Parameter(torch.zeros(channels))
         self.eps_sq = float(eps_sq)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        mag = complex_abs(z, self.eps_sq)
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor):
+        zrf, zif = zr.float(), zi.float()
+        mag = torch.sqrt(zrf.square() + zif.square() + self.eps_sq)
         phi = self.phi.view(1, -1, 1, 1, 1)
-        cos_diff = (z.real * torch.cos(phi) + z.imag * torch.sin(phi)) / mag
-        gate = 0.5 * (1.0 + cos_diff)
-        return torch.complex(z.real * gate, z.imag * gate)
+        cos_diff = (zrf * torch.cos(phi) + zif * torch.sin(phi)) / mag
+        gate = (0.5 * (1.0 + cos_diff)).to(zr.dtype)
+        return zr * gate, zi * gate
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        yr, yi = self.forward_ri(z.real, z.imag)
+        return torch.complex(yr, yi)
 
 
 class CReLU(nn.Module):
     """Phase-breaking split ReLU: ReLU(Re(z)) + i * ReLU(Im(z)). Included as a negative ablation control."""
+
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor):
+        return F.relu(zr), F.relu(zi)
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         return torch.complex(F.relu(z.real), F.relu(z.imag))
@@ -118,10 +144,17 @@ class ComplexRMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(channels))
         self.eps = float(eps)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        ms = (z.real.square() + z.imag.square()).mean(dim=(-3, -2, -1), keepdim=True)
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor, out_dtype=None):
+        ms = (zr.square() + zi.square()).mean(dim=(-3, -2, -1), keepdim=True)
         scale = self.weight.view(1, -1, 1, 1, 1) * torch.rsqrt(ms + self.eps)
-        return torch.complex(z.real * scale, z.imag * scale)
+        yr, yi = zr * scale, zi * scale
+        if out_dtype is not None and out_dtype != yr.dtype:
+            return yr.to(out_dtype), yi.to(out_dtype)
+        return yr, yi
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        yr, yi = self.forward_ri(z.real, z.imag)
+        return torch.complex(yr, yi)
 
 
 # --------------------------------------------------------------------------- spectral & complex ops
@@ -233,28 +266,38 @@ class BlockDiagComplexLinear(nn.Module):
         self.bias_r = nn.Parameter(torch.zeros(channels))
         self.bias_i = nn.Parameter(torch.zeros(channels))
 
-    def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
-        b, c, d, h, w = z.shape
+    def forward_ri(self, zr: torch.Tensor, zi: torch.Tensor, conv_dtype=None, out_fp32: bool = True):
+        b, c, d, h, w = zr.shape
+        n = d * h * w
         g, gd = self.groups, self.group_dim
-        wr = self.weight_r.reshape(c, gd, 1, 1, 1)
-        wi = self.weight_i.reshape(c, gd, 1, 1, 1)
-        if conv_dtype is not None and conv_dtype != z.real.dtype:
-            z_cat = torch.cat([z.real.to(conv_dtype), z.imag.to(conv_dtype)], dim=0)
-            with torch.autocast(device_type=z.device.type, dtype=conv_dtype, enabled=True):
-                u = F.conv3d(z_cat, wr, groups=g)
-                v = F.conv3d(z_cat, wi, groups=g)
-            u_r, u_i = u.chunk(2, dim=0)
-            v_r, v_i = v.chunk(2, dim=0)
-            out_r = (u_r - v_i).float() + self.bias_r.view(1, -1, 1, 1, 1)
-            out_i = (u_i + v_r).float() + self.bias_i.view(1, -1, 1, 1, 1)
+        dt = conv_dtype if conv_dtype is not None else zr.dtype
+        zr_c = zr if zr.dtype == dt else zr.to(dt)
+        zi_c = zi if zi.dtype == dt else zi.to(dt)
+        z_cat = torch.cat([zr_c.reshape(b, c, n), zi_c.reshape(b, c, n)], dim=0)
+        if g == 1:
+            # Single cuBLAS TensorCore GEMM (zero cuDNN 3D workspace!)
+            W = torch.cat([self.weight_r.reshape(c, c), self.weight_i.reshape(c, c)], dim=0).to(dt)
+            uv = torch.matmul(W, z_cat)  # (2B, 2C, N)
+            u, v = uv.chunk(2, dim=1)
         else:
-            z_cat = torch.cat([z.real, z.imag], dim=0)
-            u = F.conv3d(z_cat, wr, groups=g)
-            v = F.conv3d(z_cat, wi, groups=g)
-            u_r, u_i = u.chunk(2, dim=0)
-            v_r, v_i = v.chunk(2, dim=0)
-            out_r = (u_r - v_i) + self.bias_r.view(1, -1, 1, 1, 1)
-            out_i = (u_i + v_r) + self.bias_i.view(1, -1, 1, 1, 1)
+            wr = self.weight_r.reshape(c, gd, 1).to(dt)
+            wi = self.weight_i.reshape(c, gd, 1).to(dt)
+            u = F.conv1d(z_cat, wr, groups=g)
+            v = F.conv1d(z_cat, wi, groups=g)
+        u_r, u_i = u.chunk(2, dim=0)
+        v_r, v_i = v.chunk(2, dim=0)
+        out_r = (u_r - v_i).reshape(b, c, d, h, w)
+        out_i = (u_i + v_r).reshape(b, c, d, h, w)
+        if out_fp32 and out_r.dtype != torch.float32:
+            out_r = out_r.float() + self.bias_r.view(1, -1, 1, 1, 1)
+            out_i = out_i.float() + self.bias_i.view(1, -1, 1, 1, 1)
+        else:
+            out_r = out_r + self.bias_r.to(out_r.dtype).view(1, -1, 1, 1, 1)
+            out_i = out_i + self.bias_i.to(out_i.dtype).view(1, -1, 1, 1, 1)
+        return out_r, out_i
+
+    def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
+        out_r, out_i = self.forward_ri(z.real, z.imag, conv_dtype=conv_dtype, out_fp32=True)
         return torch.complex(out_r, out_i)
 
 

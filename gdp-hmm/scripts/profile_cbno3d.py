@@ -109,41 +109,37 @@ def _bench_single(mode: str, c_scat: int, c_fine: int, n_born: int, n_fine: int,
             ms = (time.perf_counter() - t0) * 1000.0 / 3.0
             print(f"  {label:30s}: {ms:7.1f} ms")
 
-        z_s = torch.complex(
-            torch.randn((1, c_scat, 64, 64, 112), device=dev),
-            torch.randn((1, c_scat, 64, 64, 112), device=dev),
-        ).requires_grad_(True)
-        z_f = torch.complex(
-            torch.randn((1, c_fine, 128, 128, 224), device=dev),
-            torch.randn((1, c_fine, 128, 128, 224), device=dev),
-        ).requires_grad_(True)
+        zr_s = torch.randn((1, c_scat, 64, 64, 112), device=dev, requires_grad=True)
+        zi_s = torch.randn((1, c_scat, 64, 64, 112), device=dev, requires_grad=True)
+        zr_f = torch.randn((1, c_fine, 128, 128, 224), device=dev, requires_grad=True)
+        zi_f = torch.randn((1, c_fine, 128, 128, 224), device=dev, requires_grad=True)
         layer0 = m.born_layers[0]
         fine0 = m.fine_steps[0]
 
         def _op_prop():
             m.zero_grad(set_to_none=True)
-            y = layer0.propagator(z_s, cond)
+            y = layer0.propagator(torch.complex(zr_s, zi_s), cond)
             y.real.sum().backward()
 
         def _op_born_dw():
             m.zero_grad(set_to_none=True)
-            y = layer0.local_dw(z_s, conv_dtype=conv_dtype)
-            y.real.sum().backward()
+            yr, yi = layer0.local_dw.forward_ri(zr_s, zi_s, conv_dtype=conv_dtype)
+            (yr.sum() + yi.sum()).backward()
 
         def _op_born_ffn():
             m.zero_grad(set_to_none=True)
-            y = layer0.ffn(z_s, conv_dtype=conv_dtype)
-            y.real.sum().backward()
+            yr, yi = layer0.ffn.forward_ri(zr_s, zi_s, conv_dtype=conv_dtype)
+            (yr.sum() + yi.sum()).backward()
 
         def _op_fine_dw():
             m.zero_grad(set_to_none=True)
-            y = fine0.dw(z_f, conv_dtype=conv_dtype)
-            y.real.sum().backward()
+            yr, yi = fine0.dw.forward_ri(zr_f, zi_f, conv_dtype=conv_dtype)
+            (yr.sum() + yi.sum()).backward()
 
         def _op_fine_ffn():
             m.zero_grad(set_to_none=True)
-            y = fine0.ffn(z_f, conv_dtype=conv_dtype)
-            y.real.sum().backward()
+            yr, yi = fine0.ffn.forward_ri(zr_f, zi_f, conv_dtype=conv_dtype)
+            (yr.sum() + yi.sum()).backward()
 
         def _op_fftloss():
             p = torch.randn((1, 1, 128, 128, 208), device=dev, requires_grad=True)
