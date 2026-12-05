@@ -62,10 +62,11 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
 
-    x = torch.randn((1, 10, 128, 128, 208), device=dev)
-    cond = torch.tensor([[1.0, 1.0, 0.0]], device=dev)
-    body = torch.ones((1, 1, 128, 128, 208), device=dev)
-    tgt = torch.rand((1, 1, 128, 128, 208), device=dev) * 5.0
+    bs = int(args.bs)
+    x = torch.randn((bs, 10, 128, 128, 208), device=dev)
+    cond = torch.tensor([[1.0, 1.0, 0.0]] * bs, device=dev)
+    body = torch.ones((bs, 1, 128, 128, 208), device=dev)
+    tgt = torch.rand((bs, 1, 128, 128, 208), device=dev) * 5.0
 
     m = _build(model_name, mode, args).to(dev)
     n_params = count_params(m) / 1e6
@@ -110,11 +111,12 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
 
     peak_gb = torch.cuda.max_memory_allocated() / 1e9 if dev.type == "cuda" else 0.0
     avg_s = sum(times) / len(times)
-    est_1gpu = avg_s * 2727 / 60.0
+    per_plan_s = avg_s / bs
+    est_1gpu = per_plan_s * 2727 / 60.0
     est_2gpu = est_1gpu * 0.54  # ~1.85x scaling with 2x T4 DDP
-    print(f"\n=== {model_name} ({n_params:.2f}M) | checkpoint_mode={mode} ===")
+    print(f"\n=== {model_name} ({n_params:.2f}M) | bs={bs} | checkpoint_mode={mode} ===")
     print(
-        f"Step: {avg_s:.3f} s/batch  |  1x T4: ~{est_1gpu:.1f} min/ep  |  "
+        f"Step: {avg_s:.3f} s/step ({per_plan_s:.3f} s/plan)  |  1x T4: ~{est_1gpu:.1f} min/ep  |  "
         f"2x T4 DDP: ~{est_2gpu:.1f} min/ep  |  Peak VRAM: {peak_gb:.2f} GB"
     )
 
@@ -124,6 +126,7 @@ def main():
     p.add_argument("--model", default="cbno3d_v2", choices=("cbno3d", "cbno3d_v2"))
     p.add_argument("--modes", nargs="+", default=None)
     p.add_argument("--single-mode", default=None)
+    p.add_argument("--bs", type=int, default=1)
     p.add_argument("--c-global", type=int, default=64)
     p.add_argument("--c-mid", type=int, default=24)
     p.add_argument("--c-scat", type=int, default=32)
@@ -139,7 +142,7 @@ def main():
         try:
             _bench_single(args.model, args.single_mode, args)
         except torch.OutOfMemoryError as e:
-            print(f"\n=== {args.model} | checkpoint_mode={args.single_mode} === OOM: {e}")
+            print(f"\n=== {args.model} | bs={args.bs} | checkpoint_mode={args.single_mode} === OOM: {e}")
         return
 
     modes = args.modes or (["fine", "mid", "none"] if args.model == "cbno3d_v2" else ["all", "half", "fine"])
@@ -148,6 +151,7 @@ def main():
             sys.executable, __file__,
             "--model", args.model,
             "--single-mode", mode,
+            "--bs", str(args.bs),
             "--c-global", str(args.c_global),
             "--c-mid", str(args.c_mid),
             "--c-scat", str(args.c_scat),
