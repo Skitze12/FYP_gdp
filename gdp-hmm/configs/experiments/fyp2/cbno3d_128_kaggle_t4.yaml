@@ -8,7 +8,7 @@ data:
 model:
   params:
     c_scat: 32
-    c_fine: 16
+    c_fine: 8
     n_born_layers: 6
     n_fine_steps: 2
     groups: 1
