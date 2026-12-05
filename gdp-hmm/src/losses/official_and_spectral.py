@@ -101,6 +101,19 @@ class GEUDMomentLoss(nn.Module):
         return torch.stack(losses).mean()
 
 
+def _next_7smooth_even(n: int) -> int:
+    """Smallest even integer >= n whose prime factors are all in {2, 3, 5, 7} (fast cuFFT radix kernels)."""
+    m = int(n) + (int(n) % 2)
+    while True:
+        v = m
+        for p in (2, 3, 5, 7):
+            while v % p == 0:
+                v //= p
+        if v == 1:
+            return m
+        m += 2
+
+
 @LOSSES.register("complex_fft")
 class ComplexFFTLoss(nn.Module):
     """3D Complex Fourier Spectral Loss (explicitly computed in fp32/complex64 outside AMP autocast).
@@ -111,11 +124,12 @@ class ComplexFFTLoss(nn.Module):
          global scatter and high-frequency PTV-to-OAR penumbra gradients.
     """
 
-    def __init__(self, log_mag_weight=0.5, mask_body=True, high_freq_boost=0.0, eps=1e-8, **_unused):
+    def __init__(self, log_mag_weight=0.5, mask_body=True, high_freq_boost=0.0, smooth_pad=True, eps=1e-8, **_unused):
         super().__init__()
         self.log_mag_weight = float(log_mag_weight)
         self.mask_body = bool(mask_body)
         self.high_freq_boost = float(high_freq_boost)
+        self.smooth_pad = bool(smooth_pad)
         self.eps = float(eps)
 
     def _radial_weight(self, shape_dhw, device, dtype):
@@ -135,8 +149,9 @@ class ComplexFFTLoss(nn.Module):
                 body = (batch["body"] > 0.5).to(p.dtype)
                 p = p * body
                 t = t * body
-            fp = torch.fft.rfftn(p, dim=(-3, -2, -1), norm="ortho")
-            ft = torch.fft.rfftn(t, dim=(-3, -2, -1), norm="ortho")
+            s_fft = tuple(_next_7smooth_even(n) for n in p.shape[-3:]) if self.smooth_pad else None
+            fp = torch.fft.rfftn(p, s=s_fft, dim=(-3, -2, -1), norm="ortho")
+            ft = torch.fft.rfftn(t, s=s_fft, dim=(-3, -2, -1), norm="ortho")
 
             diff = fp - ft
             c_err = torch.sqrt(diff.real.square() + diff.imag.square() + self.eps)

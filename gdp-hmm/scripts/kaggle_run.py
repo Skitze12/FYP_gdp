@@ -22,6 +22,7 @@ import argparse
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import torch
@@ -32,7 +33,19 @@ ROOT = Path(__file__).resolve().parents[1]
 def detect_amp():
     if not torch.cuda.is_available():
         return "none"
-    return "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+    major, _ = torch.cuda.get_device_capability(0)
+    return "bf16" if (major >= 8 and torch.cuda.is_bf16_supported()) else "fp16"
+
+
+def _stream_prefixed(pipe, prefix):
+    try:
+        for line in iter(pipe.readline, ""):
+            if not line:
+                break
+            sys.stdout.write(f"{prefix} {line}")
+            sys.stdout.flush()
+    finally:
+        pipe.close()
 
 
 def build_cmd(exp_name, cfg_path, args, amp_mode):
@@ -102,13 +115,23 @@ def main():
     if len(jobs) > 1 and n_gpus >= len(jobs):
         print(f"[kaggle_run] Launching {len(jobs)} jobs in PARALLEL across {n_gpus} GPUs...")
         procs = []
+        threads = []
         for idx, (name, cfg) in enumerate(jobs):
             env = os.environ.copy()
             env["CUDA_VISIBLE_DEVICES"] = str(idx)
+            env["PYTHONUNBUFFERED"] = "1"
             cmd = build_cmd(name, cfg, args, amp_mode)
             print(f"  [GPU {idx}] $ {' '.join(cmd)}")
-            procs.append((name, subprocess.Popen(cmd, cwd=ROOT, env=env)))
+            proc = subprocess.Popen(
+                cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+            )
+            t = threading.Thread(target=_stream_prefixed, args=(proc.stdout, f"[GPU{idx}|{name}]"), daemon=True)
+            t.start()
+            procs.append((name, proc))
+            threads.append(t)
         codes = {name: proc.wait() for name, proc in procs}
+        for t in threads:
+            t.join(timeout=2.0)
         print("[kaggle_run] Parallel exit codes:", codes)
         if any(c != 0 for c in codes.values()):
             sys.exit(1)

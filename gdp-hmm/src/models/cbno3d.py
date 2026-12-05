@@ -31,6 +31,39 @@ from ._utils import crop_to, pad_to_multiple
 from .complex_layers import BlockDiagComplexLinear, ComplexRMSNorm, build_complex_act
 
 
+def _active_amp_dtype(device_type: str):
+    """Return active autocast dtype (e.g. float16/bfloat16) if AMP is enabled on device_type, else None."""
+    try:
+        enabled = torch.is_autocast_enabled(device_type)
+    except TypeError:
+        enabled = torch.is_autocast_enabled() if device_type == "cuda" else torch.is_autocast_cpu_enabled()
+    if not enabled:
+        return None
+    if hasattr(torch, "get_autocast_dtype"):
+        return torch.get_autocast_dtype(device_type)
+    return torch.get_autocast_gpu_dtype() if device_type == "cuda" else torch.get_autocast_cpu_dtype()
+
+
+def _complex_conv_pair(conv_r: nn.Module, conv_i: nn.Module, zr: torch.Tensor, zi: torch.Tensor, conv_dtype=None):
+    """Exact complex convolution (W_r + i*W_i)*(Z_r + i*Z_i) using 2 batched conv3d calls instead of 4.
+
+    Runs only the Conv3d GEMMs in outer AMP dtype (unlocking fp16/bf16 TensorCores on T4/Ampere) while
+    returning fp32 real/imag components for exact complex64 wavefield arithmetic.
+    """
+    z_cat = torch.cat([zr, zi], dim=0)
+    if conv_dtype is not None and conv_dtype != z_cat.dtype:
+        with torch.autocast(device_type=z_cat.device.type, dtype=conv_dtype, enabled=True):
+            u = conv_r(z_cat)
+            v = conv_i(z_cat)
+        u, v = u.float(), v.float()
+    else:
+        u = conv_r(z_cat)
+        v = conv_i(z_cat)
+    u_r, u_i = u.chunk(2, dim=0)
+    v_r, v_i = v.chunk(2, dim=0)
+    return u_r - v_i, u_i + v_r
+
+
 def _complex_mul(ar: torch.Tensor, ai: torch.Tensor, br: torch.Tensor, bi: torch.Tensor):
     return ar * br - ai * bi, ar * bi + ai * br
 
@@ -68,10 +101,8 @@ class ComplexDWConv3d(nn.Module):
         nn.init.normal_(self.conv_r.weight, 0.0, std)
         nn.init.normal_(self.conv_i.weight, 0.0, std)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        zr, zi = z.real, z.imag
-        yr = self.conv_r(zr) - self.conv_i(zi)
-        yi = self.conv_r(zi) + self.conv_i(zr)
+    def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
+        yr, yi = _complex_conv_pair(self.conv_r, self.conv_i, z.real, z.imag, conv_dtype=conv_dtype)
         return torch.complex(yr, yi)
 
 
@@ -98,9 +129,9 @@ class ComplexPointwiseLinear(nn.Module):
         nn.init.zeros_(self.conv_r.bias)
         nn.init.zeros_(self.conv_i.bias)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        zr, zi = z.real, z.imag
-        return torch.complex(self.conv_r(zr) - self.conv_i(zi), self.conv_r(zi) + self.conv_i(zr))
+    def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
+        yr, yi = _complex_conv_pair(self.conv_r, self.conv_i, z.real, z.imag, conv_dtype=conv_dtype)
+        return torch.complex(yr, yi)
 
 
 class ComplexFFN3d(nn.Module):
@@ -114,8 +145,9 @@ class ComplexFFN3d(nn.Module):
         self.act = build_complex_act(complex_act, hid)
         self.lin2 = ComplexPointwiseLinear(hid, channels, groups=groups)
 
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        return self.lin2(self.act(self.lin1(self.norm(z))))
+    def forward(self, z: torch.Tensor, conv_dtype=None) -> torch.Tensor:
+        h = self.lin1(self.norm(z), conv_dtype=conv_dtype)
+        return self.lin2(self.act(h), conv_dtype=conv_dtype)
 
 
 class UnitaryCayleyYukawaPropagator3D(nn.Module):
@@ -164,11 +196,10 @@ class UnitaryCayleyYukawaPropagator3D(nn.Module):
         g = self._freq_cache.get(key)
         if g is None:
             d, h, w = shape_dhw
-            wz = torch.fft.fftfreq(d, device=device, dtype=dtype) * (2.0 * math.pi)
-            wy = torch.fft.fftfreq(h, device=device, dtype=dtype) * (2.0 * math.pi)
-            wx = torch.fft.fftfreq(w, device=device, dtype=dtype) * (2.0 * math.pi)
-            zz, yy, xx = torch.meshgrid(wz, wy, wx, indexing="ij")
-            g = (zz.view(1, 1, d, h, w), yy.view(1, 1, d, h, w), xx.view(1, 1, d, h, w))
+            wz = (torch.fft.fftfreq(d, device=device, dtype=dtype) * (2.0 * math.pi)).view(1, 1, d, 1, 1)
+            wy = (torch.fft.fftfreq(h, device=device, dtype=dtype) * (2.0 * math.pi)).view(1, 1, 1, h, 1)
+            wx = (torch.fft.fftfreq(w, device=device, dtype=dtype) * (2.0 * math.pi)).view(1, 1, 1, 1, w)
+            g = (wz, wy, wx, wz.square(), wy.square(), wx.square())
             if len(self._freq_cache) < 8:
                 self._freq_cache[key] = g
         return g
@@ -190,21 +221,23 @@ class UnitaryCayleyYukawaPropagator3D(nn.Module):
         bx = (self.drift_b[:, 2].unsqueeze(0) + mod[6])[:, :, None, None, None]
         pgain = (1.0 + mod[7])[:, :, None, None, None]
 
-        wz, wy, wx = self._freq_grid(shape_dhw, device, dtype)
+        wz, wy, wx, wz2, wy2, wx2 = self._freq_grid(shape_dhw, device, dtype)
 
-        # Strictly real Yukawa symbol a(w) > 0
-        a = alpha + sz * wz.square() + sy * wy.square() + sx * wx.square()
+        # Strictly real Yukawa symbol a(w) > 0 via 1D broadcast (avoids 3x 3D meshgrid allocations)
+        a = ((alpha + sz * wz2) + sy * wy2) + sx * wx2
         eps = self.get_eps().view(1, -1, 1, 1, 1)
 
         # Cayley fraction: (a + i*eps) / (a - i*eps) = ((a^2 - eps^2) + i*(2*a*eps)) / (a^2 + eps^2)
-        den = a.square() + eps.square()
-        cr = (a.square() - eps.square()) / den
-        ci = (2.0 * a * eps) / den
+        a2 = a.square()
+        e2 = eps.square()
+        inv_den = (a2 + e2).reciprocal()
+        cr = (a2 - e2) * inv_den
+        ci = (2.0 * a * eps) * inv_den
 
         # Smooth real phase shift phi(w; cond) -> exp(i * phi)
         p_grid = F.interpolate(self.phase_basis.to(dtype), size=shape_dhw, mode="trilinear", align_corners=True)
         p_grid = torch.fft.ifftshift(p_grid, dim=(-3, -2, -1))
-        phi = bz * wz + by * wy + bx * wx + pgain * p_grid
+        phi = ((bz * wz + by * wy) + bx * wx) + pgain * p_grid
         er = torch.cos(phi)
         ei = torch.sin(phi)
 
@@ -242,7 +275,15 @@ class CayleyBornLayer3D(nn.Module):
         self.src_beta = nn.Parameter(torch.full((channels,), 0.25))
         self.eta_logit = nn.Parameter(torch.zeros(channels))  # sigmoid(0) = 0.5 (optimal Theorem-3 damping!)
 
-    def forward(self, phi: torch.Tensor, vr: torch.Tensor, vi: torch.Tensor, phi_src: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        phi: torch.Tensor,
+        vr: torch.Tensor,
+        vi: torch.Tensor,
+        phi_src: torch.Tensor,
+        cond: torch.Tensor,
+        conv_dtype=None,
+    ) -> torch.Tensor:
         eps = self.propagator.get_eps().view(1, -1, 1, 1, 1)
         vr_l = vr * self.v_scale_r.view(1, -1, 1, 1, 1)
         vi_l = vi * (F.softplus(self.v_scale_i).view(1, -1, 1, 1, 1) + 0.05)  # strictly > 0
@@ -259,11 +300,11 @@ class CayleyBornLayer3D(nn.Module):
         beta = self.src_beta.view(1, -1, 1, 1, 1)
         z_lin = torch.complex(z_prop.real + beta * phi_src.real, z_prop.imag + beta * phi_src.imag)
         if self.local_dw is not None:
-            loc = self.local_dw(z_ref)
+            loc = self.local_dw(z_ref, conv_dtype=conv_dtype)
             a = self.local_alpha.view(1, -1, 1, 1, 1)
             z_lin = torch.complex(z_lin.real + a * loc.real, z_lin.imag + a * loc.imag)
 
-        z_nl = z_lin + self.ffn(z_lin)
+        z_nl = z_lin + self.ffn(z_lin, conv_dtype=conv_dtype)
 
         # 4. Theorem-3 damped fixed-point update
         eta = torch.sigmoid(self.eta_logit).view(1, -1, 1, 1, 1)
@@ -282,12 +323,12 @@ class LocalElectronComplexBlock3D(nn.Module):
         self.ffn = ComplexFFN3d(channels, groups=groups, complex_act=complex_act)
         self.eta_logit = nn.Parameter(torch.full((channels,), -0.5))
 
-    def forward(self, psi: torch.Tensor, vr: torch.Tensor, vi: torch.Tensor) -> torch.Tensor:
+    def forward(self, psi: torch.Tensor, vr: torch.Tensor, vi: torch.Tensor, conv_dtype=None) -> torch.Tensor:
         eps = (F.softplus(self.log_eps) + 0.1).view(1, -1, 1, 1, 1)
         rr, ri = _contractive_reflection(vr, vi, eps)
         zr, zi = _complex_mul(rr, ri, psi.real, psi.imag)
         z_ref = torch.complex(zr, zi)
-        z_upd = self.dw(z_ref) + self.ffn(z_ref)
+        z_upd = self.dw(z_ref, conv_dtype=conv_dtype) + self.ffn(z_ref, conv_dtype=conv_dtype)
         eta = torch.sigmoid(self.eta_logit).view(1, -1, 1, 1, 1)
         return torch.complex((1.0 - eta) * psi.real + eta * z_upd.real,
                              (1.0 - eta) * psi.imag + eta * z_upd.imag)
@@ -383,8 +424,8 @@ class BornReadout3D(nn.Module):
         self.mixer = BlockDiagComplexLinear(channels, groups=1)
         self.log_w = nn.Parameter(torch.full((channels,), -0.5))  # softplus(-0.5) ~ 0.47
 
-    def forward(self, psi: torch.Tensor) -> torch.Tensor:
-        z = self.mixer(psi)
+    def forward(self, psi: torch.Tensor, conv_dtype=None) -> torch.Tensor:
+        z = self.mixer(psi, conv_dtype=conv_dtype)
         w2 = F.softplus(self.log_w).square().view(1, -1, 1, 1, 1)
         energy = (w2 * (z.real.square() + z.imag.square())).sum(dim=1, keepdim=True)
         if self.mode == "born_intensity":
@@ -414,6 +455,7 @@ class CBNO3D(nn.Module):
         readout_mode: str = "born_amp",
         deep_supervision: bool = True,
         use_checkpoint: bool = False,
+        checkpoint_mode: str = None,
         **_unused,
     ):
         super().__init__()
@@ -422,6 +464,12 @@ class CBNO3D(nn.Module):
         self.cond_dims = int(cond_dims)
         self.deep_supervision = bool(deep_supervision)
         self.use_checkpoint = bool(use_checkpoint)
+        if checkpoint_mode is None:
+            self.checkpoint_mode = "all" if self.use_checkpoint else "none"
+        else:
+            self.checkpoint_mode = str(checkpoint_mode).lower()
+            if self.checkpoint_mode not in ("all", "half", "fine", "none"):
+                raise ValueError(f"checkpoint_mode must be all|half|fine|none, got '{checkpoint_mode}'")
 
         self.potential_enc = ComplexPotentialEncoder3D(in_channels, c_fine=c_fine, c_scat=c_scat, min_vi=min_vi)
         self.source_enc = ComplexSourceEncoder3D(in_channels, c_fine=c_fine, c_scat=c_scat, anat_channels=anat_channels)
@@ -462,30 +510,46 @@ class CBNO3D(nn.Module):
             return batch["cond"].to(device=x.device, dtype=torch.float32)
         return x.new_zeros((x.shape[0], self.cond_dims), dtype=torch.float32)
 
-    def _run_born(self, layer, phi, vr, vi, phi_src, cond):
-        if self.use_checkpoint and self.training:
+    def _should_ckpt_born(self, idx: int) -> bool:
+        if not self.training:
+            return False
+        if self.checkpoint_mode == "all":
+            return True
+        if self.checkpoint_mode == "half":
+            return (idx % 2) == 0
+        return False
+
+    def _should_ckpt_fine(self) -> bool:
+        return self.training and self.checkpoint_mode in ("all", "half", "fine")
+
+    def _run_born(self, idx, layer, phi, vr, vi, phi_src, cond, conv_dtype):
+        if self._should_ckpt_born(idx):
             # Checkpoint over real/imag pairs cleanly for full PyTorch compatibility
             def _fn(pr, pi, vr_, vi_, sr, si, c_):
-                out = layer(torch.complex(pr, pi), vr_, vi_, torch.complex(sr, si), c_)
+                out = layer(torch.complex(pr, pi), vr_, vi_, torch.complex(sr, si), c_, conv_dtype=conv_dtype)
                 return out.real, out.imag
 
             or_, oi_ = grad_ckpt(_fn, phi.real, phi.imag, vr, vi, phi_src.real, phi_src.imag, cond, use_reentrant=False)
             return torch.complex(or_, oi_)
-        return layer(phi, vr, vi, phi_src, cond)
+        return layer(phi, vr, vi, phi_src, cond, conv_dtype=conv_dtype)
 
-    def _run_fine(self, layer, psi, vr, vi):
-        if self.use_checkpoint and self.training:
+    def _run_fine(self, layer, psi, vr, vi, conv_dtype):
+        if self._should_ckpt_fine():
             def _fn(pr, pi, vr_, vi_):
-                out = layer(torch.complex(pr, pi), vr_, vi_)
+                out = layer(torch.complex(pr, pi), vr_, vi_, conv_dtype=conv_dtype)
                 return out.real, out.imag
 
             or_, oi_ = grad_ckpt(_fn, psi.real, psi.imag, vr, vi, use_reentrant=False)
             return torch.complex(or_, oi_)
-        return layer(psi, vr, vi)
+        return layer(psi, vr, vi, conv_dtype=conv_dtype)
 
     def forward(self, batch):
         x = batch["data"] if isinstance(batch, dict) else batch
         cond = self._get_cond(batch, x)
+        # Capture outer AMP dtype (e.g. fp16 on T4, bf16 on Ampere) so Conv3d GEMMs use TensorCores while
+        # FFTs, Cayley symbols, reflections, RMSNorm, ModSiLU, and Born readout stay strictly in fp32/complex64.
+        conv_dtype = _active_amp_dtype(x.device.type)
+
         # Pad to multiple of 32 -> turns W=208 into 7-smooth 224 (grid /2 = 64x64x112, optimal cuFFT!)
         x_pad, orig_size = pad_to_multiple(x, 32)
         full_dhw = x_pad.shape[-3:]
@@ -494,33 +558,33 @@ class CBNO3D(nn.Module):
         (vr_f, vi_f), (vr_s, vi_s) = self.potential_enc(x_pad)
         s_fine, s_scat = self.source_enc(x_pad)
 
-        # 2. All complex Cayley-Born wavefield physics strictly in fp32 / complex64 (outside AMP autocast)
+        # 2. Complex Cayley-Born wavefield physics in fp32/complex64 (Conv3d sub-ops re-enable AMP locally)
         with torch.autocast(device_type=x.device.type, enabled=False):
             phi_src = self.init_prop(s_scat, cond)
             phi = phi_src
-            for layer in self.born_layers:
-                phi = self._run_born(layer, phi, vr_s, vi_s, phi_src, cond)
+            for idx, layer in enumerate(self.born_layers):
+                phi = self._run_born(idx, layer, phi, vr_s, vi_s, phi_src, cond, conv_dtype)
 
             # Recover converged global photon scatter wavefield Psi_scat = Phi^(T) / (V + i*eps)
             eps_out = (F.softplus(self.log_eps_out) + 0.1).view(1, -1, 1, 1, 1)
             psi_scat = _inverse_preconditioner(phi, vr_s, vi_s, eps_out)
 
-            # 3. Lift global photon field to full /1 resolution and couple with un-pooled electron-penumbra branch
-            up_r = F.interpolate(psi_scat.real, size=full_dhw, mode="trilinear", align_corners=False)
-            up_i = F.interpolate(psi_scat.imag, size=full_dhw, mode="trilinear", align_corners=False)
-            lr = self.lift_r(up_r) - self.lift_i(up_i)
-            li = self.lift_r(up_i) + self.lift_i(up_r)
+            # 3. Lift global photon field (/2 -> /1): project c_scat -> c_fine BEFORE trilinear upsampling
+            # (exact mathematical identity since bias=False 1x1x1 conv commutes with linear interpolation -> 8x faster)
+            lr_s, li_s = _complex_conv_pair(self.lift_r, self.lift_i, psi_scat.real, psi_scat.imag, conv_dtype=conv_dtype)
+            up_ri = F.interpolate(torch.cat([lr_s, li_s], dim=0), size=full_dhw, mode="trilinear", align_corners=False)
+            lr, li = up_ri.chunk(2, dim=0)
             psi_fine = torch.complex(lr + s_fine.real, li + s_fine.imag)
 
             for step in self.fine_steps:
-                psi_fine = self._run_fine(step, psi_fine, vr_f, vi_f)
+                psi_fine = self._run_fine(step, psi_fine, vr_f, vi_f, conv_dtype)
 
             # 4. Born-Rule strictly non-negative dose readout
-            pred = self.readout(psi_fine)
+            pred = self.readout(psi_fine, conv_dtype=conv_dtype)
             out = {"pred": crop_to(pred, orig_size)}
 
             if self.deep_supervision and self.scat_readout is not None:
-                pred_s = self.scat_readout(psi_scat)
+                pred_s = self.scat_readout(psi_scat, conv_dtype=conv_dtype)
                 pred_s = F.interpolate(pred_s, size=full_dhw, mode="trilinear", align_corners=False)
                 out["pred_scat"] = crop_to(pred_s, orig_size)
 

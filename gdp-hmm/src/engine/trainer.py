@@ -31,6 +31,8 @@ class Trainer:
 
         want = str(cfg.get("device", "cuda"))
         self.device = torch.device(want if (want != "cuda" or torch.cuda.is_available()) else "cpu")
+        if self.device.type == "cuda":
+            torch.backends.cudnn.benchmark = True
         self.amp = str(cfg.train.get("amp", "none")).lower()
 
         self.train_loader, self.val_loader, info = build_loaders(cfg)
@@ -131,23 +133,27 @@ class Trainer:
                     if self.scaler is not None:
                         self.scaler.unscale_(self.optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), float(clip))
+                stepped = True
                 if self.scaler is not None:
+                    scale_before = self.scaler.get_scale()
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
+                    stepped = self.scaler.get_scale() >= scale_before
                 else:
                     self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
-                if not self.plateau:
+                if stepped and not self.plateau:
                     self.scheduler.step()
                 self.global_step += 1
 
-            sums["loss"] = sums.get("loss", 0.0) + float(loss)
+            loss_val = float(loss.detach())
+            sums["loss"] = sums.get("loss", 0.0) + loss_val
             for k, v in parts.items():
                 sums[k] = sums.get(k, 0.0) + float(v)
             n_seen += 1
             if i % log_every == 0:
                 self.log.info(
-                    f"epoch {epoch + 1} [{i + 1}/{self.n_batches}] loss {float(loss):.4f} "
+                    f"epoch {epoch + 1} [{i + 1}/{self.n_batches}] loss {loss_val:.4f} "
                     f"lr {self.optimizer.param_groups[0]['lr']:.2e}"
                 )
         return {k: v / max(1, n_seen) for k, v in sums.items()}
