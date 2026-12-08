@@ -49,17 +49,24 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
             out = model(batch)
         pred = out["pred"].float()
         bsz = pred.shape[0]
-        vals = {n: fn(pred, batch, cfg).detach().cpu() for n, fn in metric_fns.items()}
+        batch_eval = {**batch, "_out": out}
+        vals = {n: fn(pred, batch_eval, cfg).detach().cpu() for n, fn in metric_fns.items()}
         if loss_fn is not None:
             loss, _ = loss_fn(out, batch)
             loss_sum += float(loss) * bsz
         ids = batch["id"]
+        unc_map = out.get("unc_map")
         for b in range(bsz):
             row = {"id": ids[b]}
             row.update({n: float(v[b]) for n, v in vals.items()})
             cases.append(row)
             if save_dir:
                 save_prediction(save_dir, ids[b], pred[b, 0], batch, b, cfg)
+                if unc_map is not None:
+                    np.save(
+                        os.path.join(save_dir, f"{ids[b]}_unc.npy"),
+                        unc_map[b, 0].detach().float().cpu().numpy().astype(np.float16),
+                    )
         n_cases += bsz
 
     mean = {n: float(np.mean([c[n] for c in cases])) for n in metric_names} if cases else {}

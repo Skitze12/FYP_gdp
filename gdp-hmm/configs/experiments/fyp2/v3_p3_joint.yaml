@@ -1,0 +1,24 @@
+# Arm V3_p3_joint: CBNO-3D v2 + Parallel Semicircle Uncertainty Head (joint 30-ep OFAT run, lambda_unc=0.05)
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    use_semicircle_unc: true
+    unc_gamma: 5.0
+    unc_hidden: 16
+    detach_unc_backbone: false
+
+val:
+  metric: dose_score_official
+  mode: min
+  metrics: [dose_score_official, dose_score, unc_auroc, unc_spearman, unc_mean_m5, unc_p95_m5]
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: gradient, weight: 0.1}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}
+  - {name: semicircle_uncertainty, weight: 0.05, key: unc_psi, params: {gamma: 5.0, mask_mode: body_weighted, high_weight: 2.0}}

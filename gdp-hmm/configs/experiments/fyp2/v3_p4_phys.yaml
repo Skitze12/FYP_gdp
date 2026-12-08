@@ -1,0 +1,8 @@
+# Arm V3_p4_phys: CBNO-3D v2 + Physical-mm Yukawa Dispersion (zero extra VRAM, exact Theorem 2 unitarity)
+# Pass --extra-opts data.spacing_json=/path/to/gdp_hmm_spacing.json (exported via scripts/export_spacing_from_seg.py)
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    use_physical_spacing: true
+    ref_spacing_mm: 2.5

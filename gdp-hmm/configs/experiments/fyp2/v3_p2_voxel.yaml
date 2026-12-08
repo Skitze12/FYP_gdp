@@ -1,0 +1,7 @@
+# Arm V3_p2_voxel: Universal P2 all-voxel linear O(N*d^2) Complex Phasor Attention control at /4
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    phasor_mode: voxel
+    phasor_dim: 32

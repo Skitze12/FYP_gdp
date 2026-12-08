@@ -1,0 +1,8 @@
+# Arm V3_p4_neumann: CBNO-3D v2 + Bounded +4 Neumann Reflect Boundary at /4 (40x40x64, 7-smooth, zero /2 OOM!)
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    boundary_mode: neumann
+    boundary_pad: 4
+    mid_boundary_mode: periodic

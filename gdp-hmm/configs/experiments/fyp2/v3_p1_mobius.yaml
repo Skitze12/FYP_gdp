@@ -1,0 +1,8 @@
+# Arm V3_p1_mob: Optional control — Internal Redheffer-Mobius Bounded Residuals (/4 & /2) + E6 3D-SE Potential Gating
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    use_mobius_res: true
+    mobius_alpha_max: 0.8
+    use_se_potential: true

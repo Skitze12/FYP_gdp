@@ -63,48 +63,105 @@ class GEUDMomentLoss(nn.Module):
         s = vox.clamp_min(0.0) / self.scale + self.eps
         return s.pow(n).mean().pow(1.0 / n) * self.scale
 
-    def _sample_masks(self, batch, b):
+    def _scatter_geud_terms(self, p_flat, t_flat, ids_flat, max_id: int):
+        """Zero-sync vectorized per-structure gEUD error across integer labels 1..max_id (eliminates 60+ CUDA syncs/step)."""
+        idx = ids_flat.long()
+        num_bins = max_id + 1
+        counts = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
+        counts.scatter_add_(0, idx, torch.ones_like(p_flat))
+        active = counts[1:] > 0.5  # bin 0 is background
+        denom = counts[1:].clamp_min(1.0)
+
+        p_pos = p_flat.clamp_min(0.0)
+        t_pos = t_flat.clamp_min(0.0)
+        sp_base = p_pos / self.scale + self.eps
+        st_base = t_pos / self.scale + self.eps
+
+        err_sum = p_flat.new_zeros(())
+        n_active = active.to(torch.float32).sum()
+        for n in self.moments:
+            if n == 1:
+                vp, vt = p_pos, t_pos
+            else:
+                vp, vt = sp_base.pow(n), st_base.pow(n)
+            sum_p = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
+            sum_t = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
+            sum_p.scatter_add_(0, idx, vp)
+            sum_t.scatter_add_(0, idx, vt)
+            if n == 1:
+                gp = sum_p[1:] / denom
+                gt = sum_t[1:] / denom
+            else:
+                # Safe active-only pow: exact value on active bins (even near eps^6 = 1e-24), finite 0-grad on empty bins
+                ones = torch.ones_like(denom)
+                gp = torch.where(active, sum_p[1:] / denom, ones).pow(1.0 / n) * self.scale
+                gt = torch.where(active, sum_t[1:] / denom, ones).pow(1.0 / n) * self.scale
+            err_sum = err_sum + ((gp - gt).abs() * active.to(torch.float32)).sum()
+        return err_sum, n_active * len(self.moments)
+
+    def _sample_masks_legacy(self, batch, b):
         masks = []
-        if self.include_body and "body" in batch:
-            masks.append(batch["body"][b, 0] > 0.5)
-        if "ptv_lvl" in batch or "oar_idx" in batch:
-            for key in ("ptv_lvl", "oar_idx"):
-                if key not in batch:
-                    continue
-                m = batch[key][b]
-                for v in torch.unique(m):
-                    if int(v) > 0:
-                        masks.append(m == v)
-        else:
-            # Fallback for synthetic / non-cached batches carrying stacked masks (B, C, D, H, W)
-            for key in ("ptv", "oar"):
-                if key not in batch:
-                    continue
-                m = batch[key][b]
-                for c in range(m.shape[0]):
-                    mc = m[c] > 0.5
-                    if mc.any():
-                        masks.append(mc)
+        for key in ("ptv", "oar"):
+            if key not in batch:
+                continue
+            m = batch[key][b]
+            for c in range(m.shape[0]):
+                mc = m[c] > 0.5
+                if mc.any():
+                    masks.append(mc)
         return masks
 
     def forward(self, pred, target, batch):
         pred = pred.float()
         target = target.float()
-        losses = []
         bsz = pred.shape[0]
+        total_err = pred.new_zeros(())
+        total_cnt = pred.new_zeros(())
+        has_indexed = ("ptv_lvl" in batch) or ("oar_idx" in batch)
+
         for b in range(bsz):
-            p_b = pred[b, 0]
-            t_b = target[b, 0]
-            for mask in self._sample_masks(batch, b):
-                if not mask.any():
-                    continue
-                pv = p_b[mask]
-                tv = t_b[mask]
+            p_flat = pred[b, 0].reshape(-1)
+            t_flat = target[b, 0].reshape(-1)
+            if self.include_body and "body" in batch:
+                bm = (batch["body"][b, 0] > 0.5).reshape(-1).to(torch.float32)
+                b_cnt = bm.sum()
+                b_active = (b_cnt > 0.5).to(torch.float32)
+                b_den = b_cnt.clamp_min(1.0)
+                p_pos = p_flat.clamp_min(0.0)
+                t_pos = t_flat.clamp_min(0.0)
+                sp_b = p_pos / self.scale + self.eps
+                st_b = t_pos / self.scale + self.eps
                 for n in self.moments:
-                    losses.append((self._geud(pv, n) - self._geud(tv, n)).abs())
-        if not losses:
-            return pred.sum() * 0.0
-        return torch.stack(losses).mean()
+                    if n == 1:
+                        gp = (p_pos * bm).sum() / b_den
+                        gt = (t_pos * bm).sum() / b_den
+                    else:
+                        one = p_flat.new_ones(())
+                        b_flag = b_cnt > 0.5
+                        gp = torch.where(b_flag, (sp_b.pow(n) * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
+                        gt = torch.where(b_flag, (st_b.pow(n) * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
+                    total_err = total_err + (gp - gt).abs() * b_active
+                total_cnt = total_cnt + b_active * len(self.moments)
+
+            if has_indexed:
+                if "ptv_lvl" in batch:
+                    e, c = self._scatter_geud_terms(p_flat, t_flat, batch["ptv_lvl"][b].reshape(-1).clamp(0, 7), max_id=7)
+                    total_err = total_err + e
+                    total_cnt = total_cnt + c
+                if "oar_idx" in batch:
+                    e, c = self._scatter_geud_terms(p_flat, t_flat, batch["oar_idx"][b].reshape(-1).clamp(0, 48), max_id=48)
+                    total_err = total_err + e
+                    total_cnt = total_cnt + c
+            else:
+                p_b = pred[b, 0]
+                t_b = target[b, 0]
+                for mask in self._sample_masks_legacy(batch, b):
+                    pv, tv = p_b[mask], t_b[mask]
+                    for n in self.moments:
+                        total_err = total_err + (self._geud(pv, n) - self._geud(tv, n)).abs()
+                        total_cnt = total_cnt + 1.0
+
+        return total_err / total_cnt.clamp_min(1.0)
 
 
 def _next_7smooth_even(n: int) -> int:
@@ -137,15 +194,22 @@ class ComplexFFTLoss(nn.Module):
         self.high_freq_boost = float(high_freq_boost)
         self.smooth_pad = bool(smooth_pad)
         self.eps = float(eps)
+        self._radial_cache = {}
 
     def _radial_weight(self, shape_dhw, device, dtype):
-        d, h, w_half = shape_dhw
-        fz = torch.fft.fftfreq(d, device=device, dtype=dtype) * 2.0  # [-1, 1]
-        fy = torch.fft.fftfreq(h, device=device, dtype=dtype) * 2.0
-        fx = torch.linspace(0.0, 1.0, w_half, device=device, dtype=dtype)
-        zz, yy, xx = torch.meshgrid(fz, fy, fx, indexing="ij")
-        r = torch.sqrt((zz * zz + yy * yy + xx * xx) / 3.0)  # [0, 1]
-        return 1.0 + self.high_freq_boost * r
+        key = (shape_dhw, device, dtype)
+        w = self._radial_cache.get(key)
+        if w is None:
+            d, h, w_half = shape_dhw
+            fz = torch.fft.fftfreq(d, device=device, dtype=dtype) * 2.0  # [-1, 1]
+            fy = torch.fft.fftfreq(h, device=device, dtype=dtype) * 2.0
+            fx = torch.linspace(0.0, 1.0, w_half, device=device, dtype=dtype)
+            zz, yy, xx = torch.meshgrid(fz, fy, fx, indexing="ij")
+            r = torch.sqrt((zz * zz + yy * yy + xx * xx) / 3.0)  # [0, 1]
+            w = 1.0 + self.high_freq_boost * r
+            if len(self._radial_cache) < 8:
+                self._radial_cache[key] = w
+        return w
 
     def forward(self, pred, target, batch=None):
         with torch.autocast(device_type=pred.device.type, enabled=False):
@@ -174,3 +238,61 @@ class ComplexFFTLoss(nn.Module):
                     mag_err = mag_err * w
                 loss = loss + self.log_mag_weight * mag_err.mean()
             return loss
+
+
+@LOSSES.register("semicircle_uncertainty")
+class SemicircleUncertaintyLoss(nn.Module):
+    """P3 Universal Complex Primitive: Bounded Semicircle L2 Loss for single-pass calibrated dose uncertainty.
+
+    Maps non-negative dose target ``D`` (in network units = Gy / 10) onto the upper unit semicircle ``S^1_+``:
+        s*(D) = 2 * tanh(D / gamma) - 1 in [-1, 1)
+        Psi*(D) = (s*, sqrt(max(1 - s*^2, 0)))
+
+    Supervises ``pred = unc_psi`` of shape ``(B, 2, D, H, W)`` (strictly in fp32) with masked complex L2:
+        |Psi_hat - Psi*|^2 = (Psi_hat_r - s*)^2 + (Psi_hat_i - sqrt(1 - s*^2))^2
+
+    By strict concavity of ``sqrt(1 - s^2)`` and Jensen's inequality, the Bayes-optimal predictor satisfies:
+        U(r) = 1 - |Psi_hat(r)|^2  approx  Var(s | X) / (1 - mu_s^2) >= 0.
+    """
+
+    def __init__(self, gamma=5.0, mask_mode="body_weighted", high_weight=2.0, threshold=0.5, **_unused):
+        super().__init__()
+        self.gamma = float(gamma)
+        self.mask_mode = str(mask_mode).lower()
+        self.high_weight = float(high_weight)
+        self.threshold = float(threshold)
+        if self.mask_mode not in ("body_weighted", "body", "metric1"):
+            raise ValueError(f"mask_mode must be body_weighted|body|metric1, got '{mask_mode}'")
+
+    def forward(self, unc_psi, target, batch=None):
+        with torch.autocast(device_type=unc_psi.device.type, enabled=False):
+            psi = unc_psi.float()
+            t = target.float()
+            if psi.shape[-3:] != t.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, psi.shape[-3:])
+            s_star = 2.0 * torch.tanh(t.clamp_min(0.0) / self.gamma) - 1.0
+            im_star = torch.sqrt((1.0 - s_star.square()).clamp_min(0.0))
+
+            diff_r = psi[:, 0:1] - s_star
+            diff_i = psi[:, 1:2] - im_star
+            sq_err = diff_r.square() + diff_i.square()
+
+            if isinstance(batch, dict) and "body" in batch:
+                body_raw = batch["body"]
+                if body_raw.shape[-3:] != psi.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(body_raw.float(), psi.shape[-3:]) > 0.5).float()
+                else:
+                    body = (body_raw > 0.5).float()
+            else:
+                body = torch.ones_like(t)
+
+            if self.mask_mode == "metric1":
+                w = ((t > self.threshold).float()) * body
+            elif self.mask_mode == "body":
+                w = body
+            else:  # body_weighted: calibrates full body with extra focus on the scored >5 Gy region
+                w = body * (1.0 + self.high_weight * (t > self.threshold).float())
+
+            num = (sq_err * w).flatten(1).sum(1)
+            den = w.flatten(1).sum(1).clamp_min(1.0)
+            return (num / den).mean()

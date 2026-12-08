@@ -15,10 +15,33 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.losses.official_and_spectral import ComplexFFTLoss, OfficialMetric1Loss
+from src.losses.official_and_spectral import ComplexFFTLoss, GEUDMomentLoss, OfficialMetric1Loss, SemicircleUncertaintyLoss
 from src.models.cbno3d import CBNO3D
 from src.models.cbno3d_v2 import CBNO3Dv2
+from src.models.cbno3d_v3 import CBNO3Dv3
 from src.utils.torch_utils import count_params
+
+
+V3_PRESETS = {
+    "anchor": {},
+    "p3_probe": {"use_semicircle_unc": True, "detach_unc_backbone": True, "deep_supervision": False},
+    "p3_joint": {"use_semicircle_unc": True},
+    "p4_phys": {"use_physical_spacing": True},
+    "p4_neumann": {"boundary_mode": "neumann", "boundary_pad": 4},
+    "p4_pml": {"boundary_mode": "pml", "boundary_pad": 4},
+    "p2_graph": {"phasor_mode": "structure_graph", "phasor_dim": 32},
+    "p2_voxel": {"phasor_mode": "voxel", "phasor_dim": 32},
+    "p1_mobius": {"use_mobius_res": True, "use_se_potential": True},
+    "full": {
+        "use_semicircle_unc": True,
+        "use_physical_spacing": True,
+        "boundary_mode": "pml",
+        "boundary_pad": 4,
+        "phasor_mode": "structure_graph",
+        "phasor_dim": 32,
+        "use_se_potential": True,
+    },
+}
 
 
 def sync():
@@ -27,6 +50,28 @@ def sync():
 
 
 def _build(model_name: str, mode: str, args):
+    if model_name == "cbno3d_v3":
+        preset_kw = dict(V3_PRESETS[args.v3_preset])
+        m = CBNO3Dv3(
+            in_channels=10,
+            c_global=args.c_global,
+            c_mid=args.c_mid,
+            c_fine=args.c_fine,
+            n_global_layers=args.n_global,
+            n_mid_layers=args.n_mid,
+            n_fine_steps=args.n_fine_v2,
+            groups_global=2,
+            groups_mid=1,
+            groups_fine=1,
+            use_channel_mix=True,
+            use_coherent_primary=True,
+            checkpoint_mode=mode,
+            **preset_kw,
+        )
+        if args.v3_preset == "p3_probe":
+            for name, p in m.named_parameters():
+                p.requires_grad_(name.startswith("unc_head."))
+        return m
     if model_name == "cbno3d_v2":
         return CBNO3Dv2(
             in_channels=10,
@@ -65,27 +110,46 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
     bs = int(args.bs)
     x = torch.randn((bs, 10, 128, 128, 208), device=dev)
     cond = torch.tensor([[1.0, 1.0, 0.0]] * bs, device=dev)
+    spacing = torch.tensor([[2.5, 2.0, 2.0]] * bs, device=dev)
     body = torch.ones((bs, 1, 128, 128, 208), device=dev)
+    ptv_lvl = torch.randint(0, 4, (bs, 128, 128, 208), device=dev, dtype=torch.uint8)
+    oar_idx = torch.randint(0, 25, (bs, 128, 128, 208), device=dev, dtype=torch.uint8)
     tgt = torch.rand((bs, 1, 128, 128, 208), device=dev) * 5.0
 
     m = _build(model_name, mode, args).to(dev)
     n_params = count_params(m) / 1e6
     fft_loss = ComplexFFTLoss().to(dev)
     m1_loss = OfficialMetric1Loss().to(dev)
-    opt = torch.optim.AdamW(m.parameters(), lr=4e-4)
+    geud_loss = GEUDMomentLoss().to(dev)
+    unc_loss = SemicircleUncertaintyLoss().to(dev)
+    opt_params = [p for p in m.parameters() if p.requires_grad]
+    try:
+        opt = torch.optim.AdamW(opt_params, lr=4e-4, fused=(dev.type == "cuda"))
+    except (TypeError, RuntimeError):
+        opt = torch.optim.AdamW(opt_params, lr=4e-4)
     scaler = torch.amp.GradScaler("cuda") if dev.type == "cuda" else None
+    batch = {"data": x, "cond": cond, "spacing": spacing, "body": body, "ptv_lvl": ptv_lvl, "oar_idx": oar_idx}
 
     def _step():
         opt.zero_grad(set_to_none=True)
         with torch.autocast(dev.type, dtype=torch.float16, enabled=(dev.type == "cuda")):
-            out = m({"data": x, "cond": cond})
-        loss = m1_loss(out["pred"], tgt, {"body": body}) + 0.15 * fft_loss(out["pred"], tgt, {"body": body})
-        if "pred_mid" in out:
-            loss = loss + 0.20 * m1_loss(out["pred_mid"], tgt, {"body": body})
-        if "pred_global" in out:
-            loss = loss + 0.10 * m1_loss(out["pred_global"], tgt, {"body": body})
-        if "pred_scat" in out:
-            loss = loss + 0.25 * m1_loss(out["pred_scat"], tgt, {"body": body})
+            out = m(batch)
+        if model_name == "cbno3d_v3" and args.v3_preset == "p3_probe":
+            loss = unc_loss(out["unc_psi"], tgt, batch)
+        else:
+            loss = (
+                m1_loss(out["pred"], tgt, batch)
+                + 0.15 * fft_loss(out["pred"], tgt, batch)
+                + 0.05 * geud_loss(out["pred"], tgt, batch)
+            )
+            if "pred_mid" in out:
+                loss = loss + 0.20 * m1_loss(out["pred_mid"], tgt, batch)
+            if "pred_global" in out:
+                loss = loss + 0.10 * m1_loss(out["pred_global"], tgt, batch)
+            if "pred_scat" in out:
+                loss = loss + 0.25 * m1_loss(out["pred_scat"], tgt, batch)
+            if "unc_psi" in out:
+                loss = loss + 0.05 * unc_loss(out["unc_psi"], tgt, batch)
         if scaler is not None:
             scaler.scale(loss).backward()
             scaler.step(opt)
@@ -114,7 +178,8 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
     per_plan_s = avg_s / bs
     est_1gpu = per_plan_s * 2727 / 60.0
     est_2gpu = est_1gpu * 0.54  # ~1.85x scaling with 2x T4 DDP
-    print(f"\n=== {model_name} ({n_params:.2f}M) | bs={bs} | checkpoint_mode={mode} ===")
+    tag = f"{model_name}[{args.v3_preset}]" if model_name == "cbno3d_v3" else model_name
+    print(f"\n=== {tag} ({n_params:.3f}M trainable) | bs={bs} | checkpoint_mode={mode} ===")
     print(
         f"Step: {avg_s:.3f} s/step ({per_plan_s:.3f} s/plan)  |  1x T4: ~{est_1gpu:.1f} min/ep  |  "
         f"2x T4 DDP: ~{est_2gpu:.1f} min/ep  |  Peak VRAM: {peak_gb:.2f} GB"
@@ -123,14 +188,15 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--model", default="cbno3d_v2", choices=("cbno3d", "cbno3d_v2"))
+    p.add_argument("--model", default="cbno3d_v2", choices=("cbno3d", "cbno3d_v2", "cbno3d_v3"))
+    p.add_argument("--v3-preset", default="full", choices=tuple(V3_PRESETS.keys()))
     p.add_argument("--modes", nargs="+", default=None)
     p.add_argument("--single-mode", default=None)
     p.add_argument("--bs", type=int, default=1)
     p.add_argument("--c-global", type=int, default=64)
     p.add_argument("--c-mid", type=int, default=24)
-    p.add_argument("--c-scat", type=int, default=32)
     p.add_argument("--c-fine", type=int, default=8)
+    p.add_argument("--c-scat", type=int, default=32)
     p.add_argument("--n-global", type=int, default=4)
     p.add_argument("--n-mid", type=int, default=2)
     p.add_argument("--n-fine-v2", type=int, default=1)
@@ -145,11 +211,12 @@ def main():
             print(f"\n=== {args.model} | bs={args.bs} | checkpoint_mode={args.single_mode} === OOM: {e}")
         return
 
-    modes = args.modes or (["fine", "mid", "none"] if args.model == "cbno3d_v2" else ["all", "half", "fine"])
+    modes = args.modes or (["fine", "mid", "none"] if args.model in ("cbno3d_v2", "cbno3d_v3") else ["all", "half", "fine"])
     for mode in modes:
         cmd = [
             sys.executable, __file__,
             "--model", args.model,
+            "--v3-preset", args.v3_preset,
             "--single-mode", mode,
             "--bs", str(args.bs),
             "--c-global", str(args.c_global),

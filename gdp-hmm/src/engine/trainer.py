@@ -80,7 +80,13 @@ class Trainer:
                 self.device = torch.device("cpu")
                 backend = "gloo"
             if not dist.is_initialized():
-                dist.init_process_group(backend=backend)
+                if backend == "nccl":
+                    try:
+                        dist.init_process_group(backend=backend, device_id=self.device)
+                    except TypeError:
+                        dist.init_process_group(backend=backend)
+                else:
+                    dist.init_process_group(backend=backend)
                 self._created_pg = True
         else:
             self.device = torch.device(want if (want != "cuda" or torch.cuda.is_available()) else "cpu")
@@ -105,6 +111,17 @@ class Trainer:
         self.train_sampler = info.get("train_sampler")
 
         self.raw_model = build_model(cfg, info["in_channels"]).to(self.device)
+
+        # Optional warm-start / cross-version weight transfer (e.g. cbno3d_v2 best.pt -> cbno3d_v3 probe/fine-tune)
+        init_from = cfg.train.get("init_from")
+        if init_from and not resume:
+            self._init_from_checkpoint(str(init_from))
+
+        # Optional selective parameter freezing (e.g. V3_p3_probe: train ONLY ['unc_head'] on frozen Ep-30 backbone!)
+        self.trainable_prefixes = list(cfg.train.get("trainable_prefixes", []) or [])
+        if self.trainable_prefixes:
+            self._apply_trainable_prefixes(self.trainable_prefixes)
+
         ema_decay = cfg.train.get("ema_decay")
         self.ema = ModelEMA(self.raw_model, decay=float(ema_decay)) if (ema_decay and float(ema_decay) > 0.0) else None
 
@@ -154,6 +171,49 @@ class Trainer:
             self._load(resume)
 
     # ------------------------------------------------------------------ state
+    def _init_from_checkpoint(self, path):
+        """Warm-start matching weights (strict=False), supporting wrapper or inner-net state_dicts (e.g. v2 -> v3)."""
+        ck = load_checkpoint(path)
+        sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        inner = getattr(self.raw_model, "net", None)
+        candidates = [m for m in (self.raw_model, inner, getattr(inner, "net", None)) if m is not None]
+        best_target, best_matched = self.raw_model, -1
+        for cand in candidates:
+            csd = cand.state_dict()
+            matched = sum(1 for k, v in sd.items() if k in csd and csd[k].shape == v.shape)
+            if matched > best_matched:
+                best_target, best_matched = cand, matched
+        csd = best_target.state_dict()
+        filtered = {k: v for k, v in sd.items() if k in csd and csd[k].shape == v.shape}
+        res = best_target.load_state_dict(filtered, strict=False)
+        if self.is_main:
+            self.log.info(
+                f"init_from={path}: loaded {len(filtered)}/{len(csd)} tensors "
+                f"(missing={len(res.missing_keys)}, skipped_src={len(sd) - len(filtered)})"
+            )
+
+    def _apply_trainable_prefixes(self, prefixes):
+        """Freeze all parameters except those matching any name prefix (matches both full and unwrapped names)."""
+        norm = tuple(str(p).strip() for p in prefixes if str(p).strip())
+        n_train, n_frozen = 0, 0
+        for name, p in self.raw_model.named_parameters():
+            stripped = name[4:] if name.startswith("net.") else name
+            keep = any(
+                name.startswith(pf) or stripped.startswith(pf) or (f".{pf}." in name) or name.endswith(f".{pf}")
+                for pf in norm
+            )
+            p.requires_grad_(keep)
+            if keep:
+                n_train += p.numel()
+            else:
+                n_frozen += p.numel()
+        if n_train == 0:
+            raise ValueError(f"train.trainable_prefixes={prefixes} matched 0 trainable parameters!")
+        if self.is_main:
+            self.log.info(
+                f"trainable_prefixes={list(norm)}: trainable={n_train / 1e3:.1f}K params, frozen={n_frozen / 1e6:.2f}M params"
+            )
+
     def _state(self, epoch):
         return {
             "model": self.raw_model.state_dict(),
@@ -190,20 +250,36 @@ class Trainer:
         if self.is_main:
             self.log.info(f"resumed from {path}: continuing at epoch {self.start_epoch + 1}, best={self.best}")
 
+    # Keys that are pure CPU metadata or duplicates of batch['data'] channels 5/6 (saves ~27 MB PCIe copy/step)
+    _TRAIN_CPU_ONLY_KEYS = frozenset({
+        "beam_plate", "angle_plate", "ori_img_size", "ori_isocenter",
+        "n5_crop", "n5_full", "sum5_outside_gy", "prescrbed_dose",
+    })
+
     # ------------------------------------------------------------------ loops
     def train_one_epoch(self, epoch):
         cfg, model = self.cfg, self.model
         if self.train_sampler is not None:
             self.train_sampler.set_epoch(epoch)
         model.train()
+        if self.trainable_prefixes:
+            # Keep frozen submodules in eval mode (no BN running-stat drift or unnecessary checkpointing)
+            for mod in self.raw_model.modules():
+                params = list(mod.parameters(recurse=True))
+                if params and not any(p.requires_grad for p in params):
+                    mod.eval()
         self.optimizer.zero_grad(set_to_none=True)
         clip = cfg.train.get("grad_clip")
+        trainable_params = [p for p in self.raw_model.parameters() if p.requires_grad] if clip else None
         log_every = max(1, int(cfg.train.get("log_every", 20)))
         sums, n_seen = {}, 0
         for i, batch in enumerate(self.train_loader):
             if i >= self.n_batches:
                 break
-            batch = to_device(batch, self.device)
+            batch = {
+                k: (v if k in self._TRAIN_CPU_ONLY_KEYS else to_device(v, self.device))
+                for k, v in batch.items()
+            }
             is_step = ((i + 1) % self.accum == 0) or ((i + 1) == self.n_batches)
             sync_ctx = (
                 self.model.no_sync()
@@ -236,7 +312,7 @@ class Trainer:
                 if clip:
                     if self.scaler is not None:
                         self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(self.raw_model.parameters(), float(clip))
+                    torch.nn.utils.clip_grad_norm_(trainable_params, float(clip))
                 stepped = True
                 if self.scaler is not None:
                     scale_before = self.scaler.get_scale()
@@ -253,24 +329,27 @@ class Trainer:
                         self.scheduler.step()
                 self.global_step += 1
 
-            loss_val = float(loss.detach())
-            sums["loss"] = sums.get("loss", 0.0) + loss_val
+            # Accumulate detached loss scalars on-device (eliminates 7+ GPU->CPU syncs per step!)
+            loss_det = loss.detach()
+            sums["loss"] = (sums["loss"] + loss_det) if "loss" in sums else loss_det.clone()
             for k, v in parts.items():
-                sums[k] = sums.get(k, 0.0) + float(v)
+                vd = v.detach() if torch.is_tensor(v) else torch.tensor(float(v), device=self.device)
+                sums[k] = (sums[k] + vd) if k in sums else vd.clone()
             n_seen += 1
             if self.is_main and i % log_every == 0:
                 self.log.info(
-                    f"epoch {epoch + 1} [{i + 1}/{self.n_batches}] loss {loss_val:.4f} "
+                    f"epoch {epoch + 1} [{i + 1}/{self.n_batches}] loss {float(loss_det):.4f} "
                     f"lr {self.optimizer.param_groups[0]['lr']:.2e}"
                 )
 
         if self.distributed:
             keys = sorted(sums.keys())
-            vec = torch.tensor([sums[k] for k in keys] + [float(n_seen)], device=self.device, dtype=torch.float64)
+            vals_f64 = [sums[k].to(torch.float64) for k in keys] + [torch.tensor(float(n_seen), device=self.device, dtype=torch.float64)]
+            vec = torch.stack(vals_f64)
             dist.all_reduce(vec, op=dist.ReduceOp.SUM)
             denom = max(1.0, float(vec[-1].item()))
             return {k: float(vec[idx].item()) / denom for idx, k in enumerate(keys)}
-        return {k: v / max(1, n_seen) for k, v in sums.items()}
+        return {k: float(v.item()) / max(1, n_seen) for k, v in sums.items()}
 
     def fit(self):
         cfg = self.cfg

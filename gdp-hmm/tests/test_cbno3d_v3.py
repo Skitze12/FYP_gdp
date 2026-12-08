@@ -1,0 +1,406 @@
+"""Comprehensive mathematical theorem, DDP-safety, efficiency, and regression tests for CBNO-3D v3 crossovers.
+
+Verifies every component of CBNO3D_v3_Crossover_Blueprint.pdf:
+  1. Exact v2 -> v3 weight compatibility & bit-identical anchor predictions.
+  2. Vectorized zero-sync GEUDMomentLoss exact equivalence against naive torch.unique reference (value + grad).
+  3. P3 SemicircleHead + SemicircleUncertaintyLoss Jensen variance theorem + ModelWithHead safety + frozen probe.
+  4. P4 Physical-mm Yukawa Theorem-2 exact unitarity across spacings [0.8..3.9 mm] + Neumann/PML anti-wrap-around.
+  5. P2+E7 Structure-Graph & All-Voxel Complex Phasor Attention: Theorem-3 V_I>=0.05 + Step-0 identity + DDP grads.
+  6. P1 Redheffer-Mobius residual identity/boundedness + E6 3D-SE + Mod 4 MobiusDoseCalibrator exact invertibility.
+  7. Every OFAT experiment YAML loads cleanly and passes 100%-finite-grad DDP check + full (128,128,208) forward.
+"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ["CBNO_NO_COMPILE"] = "1"  # deterministic fast CPU unit tests
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import torch
+import torch.nn.functional as F
+
+from src.engine.checkpoint import save_checkpoint
+from src.engine.trainer import Trainer
+from src.losses.official_and_spectral import GEUDMomentLoss, SemicircleUncertaintyLoss
+from src.metrics.dose_score import unc_auroc, unc_mean_m5, unc_p95_m5, unc_spearman
+from src.models import build_model
+from src.models.cbno3d_v2 import CBNO3Dv2
+from src.models.cbno3d_v3 import (
+    CBNO3Dv3,
+    MobiusDoseCalibrator,
+    PhysicalUnitaryMultiGroupPropagator3D,
+    StructureGraphPhasorBlock3D,
+    _redheffer_mobius_update,
+)
+from src.models.head import ModelWithHead
+from src.utils.config import _wrap as Config, load_config
+
+
+def _tiny_batch(bs=1, shape=(16, 16, 24), in_ch=10, spacing=(2.5, 2.5, 2.5)):
+    torch.manual_seed(42)
+    d, h, w = shape
+    x = torch.rand((bs, in_ch, d, h, w), dtype=torch.float32) * 0.5
+    body = torch.ones((bs, 1, d, h, w), dtype=torch.float32)
+    body[:, :, :1] = 0.0
+    body[:, :, -1:] = 0.0
+    x[:, 3:4] = body
+    ptv_lvl = torch.zeros((bs, d, h, w), dtype=torch.uint8)
+    ptv_lvl[:, d // 4 : 3 * d // 4, h // 4 : 3 * h // 4, w // 4 : 3 * w // 4] = 2
+    oar_idx = torch.zeros((bs, d, h, w), dtype=torch.uint8)
+    oar_idx[:, 2 : d // 2, 2 : h // 2, 2 : w // 2] = 7
+    oar_idx[:, d // 2 : d - 2, h // 2 : h - 2, w // 2 : w - 2] = 15
+    label = body * (4.0 * (ptv_lvl.unsqueeze(1) > 0).float() + 1.0 * x[:, 5:6])
+    cond = torch.tensor([[1.0, 1.0, 0.0]] * bs, dtype=torch.float32)
+    sp = torch.tensor([list(spacing)] * bs, dtype=torch.float32)
+    return {
+        "data": x,
+        "label": label,
+        "body": body,
+        "cond": cond,
+        "spacing": sp,
+        "ptv_lvl": ptv_lvl,
+        "oar_idx": oar_idx,
+        "id": [f"case_{i}" for i in range(bs)],
+    }
+
+
+def test_v2_v3_exact_compatibility():
+    torch.manual_seed(0)
+    kw = dict(in_channels=10, c_global=16, c_mid=8, c_fine=4, n_global_layers=2, n_mid_layers=1, n_fine_steps=1,
+              groups_global=2, groups_mid=1, groups_fine=1, checkpoint_mode="none")
+    m2 = CBNO3Dv2(**kw).eval()
+    m3 = CBNO3Dv3(**kw).eval()
+    # Exact key-for-key state_dict load!
+    m3.load_state_dict(m2.state_dict(), strict=True)
+    batch = _tiny_batch()
+    with torch.no_grad():
+        o2 = m2(batch)
+        o3 = m3(batch)
+    for k in ("pred", "pred_mid", "pred_global"):
+        err = (o2[k] - o3[k]).abs().max().item()
+        assert err < 1e-5, f"v2 vs v3 anchor mismatch on {k}: {err}"
+    print(f"[PASS] v2 <-> v3 exact weight & output compatibility (max err < 1e-5)")
+
+
+def test_vectorized_geud_exact_equivalence():
+    torch.manual_seed(123)
+    batch = _tiny_batch(bs=2, shape=(16, 16, 20))
+    # Include an OAR with zero predicted dose to test the eps^6 = 1e-24 corner case!
+    pred_fast = (torch.rand_like(batch["label"]) * 6.0).requires_grad_(True)
+    pred_ref = pred_fast.detach().clone().requires_grad_(True)
+    pred_fast_zero = pred_fast * (batch["oar_idx"].unsqueeze(1) != 7).float()
+    pred_ref_zero = pred_ref * (batch["oar_idx"].unsqueeze(1) != 7).float()
+
+    loss_mod = GEUDMomentLoss(moments=(1, 2, 6), include_body=True, scale=10.0, eps=1e-4)
+    val_fast = loss_mod(pred_fast_zero, batch["label"], batch)
+
+    # Exact reference loop
+    refs = []
+    for b in range(2):
+        p_b, t_b = pred_ref_zero[b, 0], batch["label"][b, 0]
+        masks = [batch["body"][b, 0] > 0.5]
+        for key in ("ptv_lvl", "oar_idx"):
+            m = batch[key][b]
+            for v in torch.unique(m):
+                if int(v) > 0:
+                    masks.append(m == v)
+        for mk in masks:
+            if not mk.any():
+                continue
+            for n in (1, 2, 6):
+                refs.append((loss_mod._geud(p_b[mk], n) - loss_mod._geud(t_b[mk], n)).abs())
+    val_ref = torch.stack(refs).mean()
+
+    val_fast.backward()
+    val_ref.backward()
+    v_err = (val_fast - val_ref).abs().item()
+    g_err = (pred_fast.grad - pred_ref.grad).abs().max().item()
+    assert torch.isfinite(pred_fast.grad).all(), "Non-finite grad in vectorized GEUDMomentLoss!"
+    assert v_err < 1e-5, f"GEUD value mismatch: {v_err}"
+    assert g_err < 1e-5, f"GEUD grad mismatch: {g_err}"
+    print(f"[PASS] Vectorized zero-sync GEUDMomentLoss exact match (val_err={v_err:.2e}, grad_err={g_err:.2e})")
+
+
+def test_p3_semicircle_jensen_and_frozen_probe():
+    torch.manual_seed(7)
+    # 1. Jensen concavity proof: bimodal target region MUST produce higher U_dose than deterministic region!
+    loss_fn = SemicircleUncertaintyLoss(gamma=5.0, mask_mode="body")
+    ell = torch.zeros((1, 1, 16, 16, 16), requires_grad=True)
+    clog = torch.zeros((1, 1, 16, 16, 16), requires_grad=True)
+    body = torch.ones((1, 1, 16, 16, 16))
+    opt = torch.optim.Adam([ell, clog], lr=0.15)
+    for step in range(120):
+        opt.zero_grad()
+        # Left half deterministic D=5.0; right half 50/50 bimodal D in {0.5, 9.5}
+        tgt = torch.full((1, 1, 16, 16, 16), 5.0)
+        tgt[:, :, :, :, 8:] = 0.5 if (step % 2 == 0) else 9.5
+        c = torch.sigmoid(clog)
+        psi = torch.cat([c * torch.tanh(ell), c * torch.cosh(ell).reciprocal()], dim=1)
+        loss = loss_fn(psi, tgt, {"body": body})
+        loss.backward()
+        opt.step()
+
+    with torch.no_grad():
+        u_map = 1.0 - torch.sigmoid(clog).square()
+        u_det = float(u_map[:, :, :, :, :8].mean())
+        u_bim = float(u_map[:, :, :, :, 8:].mean())
+        assert u_det < 0.08, f"Deterministic region uncertainty too high: {u_det}"
+        assert u_bim > 0.30, f"Bimodal region uncertainty too low: {u_bim}"
+
+    # Verify unc_auroc / unc_spearman cleanly separate high-error vs low-error voxels
+    pred_dummy = torch.full((1, 1, 16, 16, 16), 5.0)
+    tgt_eval = torch.full((1, 1, 16, 16, 16), 5.0)
+    tgt_eval[:, :, :, :, 8:] = 9.5  # 45 Gy error on right half, 0 Gy on left half!
+    ev_batch = {"label": tgt_eval, "body": body, "_out": {"unc_map": u_map}}
+    dummy_cfg = Config({"data": {"dose_div_factor": 10}, "val": {}})
+    auroc = float(unc_auroc(pred_dummy, ev_batch, dummy_cfg).item())
+    spear = float(unc_spearman(pred_dummy, ev_batch, dummy_cfg).item())
+    um5 = float(unc_mean_m5(pred_dummy, ev_batch, dummy_cfg).item())
+    up95 = float(unc_p95_m5(pred_dummy, ev_batch, dummy_cfg).item())
+    assert auroc > 0.99, f"Expected unc_auroc > 0.99, got {auroc}"
+    assert spear > 0.80, f"Expected unc_spearman > 0.80, got {spear}"
+    assert up95 >= um5 > 0.1
+
+    # 2. Verify ModelWithHead never mutates unc_psi / unc_map
+    m = CBNO3Dv3(
+        in_channels=10, c_global=16, c_mid=8, c_fine=4, n_global_layers=2, n_mid_layers=1, n_fine_steps=1,
+        use_semicircle_unc=True, checkpoint_mode="none",
+    )
+    wrapped = ModelWithHead(m, act="linear", scale_out=1.0, mask_output=True)
+    b = _tiny_batch()
+    out = wrapped(b)
+    norm2 = out["unc_psi"][:, 0:1].square() + out["unc_psi"][:, 1:2].square()
+    assert (out["unc_psi"][:, 1:2] >= 0.0).all(), "Im(unc_psi) must be >= 0 on upper half-disk!"
+    assert ((1.0 - norm2) - out["unc_map"]).abs().max().item() < 1e-5, "U_dose != 1 - |Psi_hat|^2!"
+
+    # 3. End-to-end frozen-backbone probe test via Trainer (v2 best.pt -> v3 trainable_prefixes=['unc_head'])
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        v2_net = ModelWithHead(
+            CBNO3Dv2(in_channels=4, c_global=16, c_mid=8, c_fine=4, n_global_layers=2, n_mid_layers=1, n_fine_steps=1,
+                     groups_global=2, groups_mid=1, groups_fine=1, checkpoint_mode="none"),
+            act="linear", scale_out=1.0, mask_output=True,
+        )
+        v2_ckpt = os.path.join(tmp, "v2_best.pt")
+        save_checkpoint(v2_ckpt, {"model": v2_net.state_dict()})
+
+        cfg = Config({
+            "seed": 0, "device": "cpu", "output_root": tmp, "exp_name": "probe_test",
+            "data": {"name": "synthetic", "n_train": 4, "n_val": 2, "size": [16, 16, 16], "in_channels": 4, "num_workers": 0, "dose_div_factor": 10},
+            "head": {"act": "linear", "scale_out": 1.0, "mask_output": True},
+            "model": {"name": "cbno3d_v3", "params": {
+                "c_global": 16, "c_mid": 8, "c_fine": 4, "n_global_layers": 2, "n_mid_layers": 1, "n_fine_steps": 1,
+                "groups_global": 2, "groups_mid": 1, "groups_fine": 1, "checkpoint_mode": "none",
+                "use_semicircle_unc": True, "detach_unc_backbone": True, "deep_supervision": False,
+            }},
+            "train": {
+                "epochs": 2, "batch_size": 2, "accum_steps": 1, "lr": 1e-3, "weight_decay": 1e-4, "amp": "none",
+                "init_from": v2_ckpt, "trainable_prefixes": ["unc_head"], "ema_decay": 0.99,
+                "scheduler": {"name": "cosine", "warmup_epochs": 0, "min_lr": 1e-5},
+            },
+            "val": {"batch_size": 2, "every": 1, "metric": "unc_auroc", "mode": "max",
+                    "metrics": ["dose_score_official", "unc_auroc", "unc_spearman", "unc_mean_m5", "unc_p95_m5"]},
+            "loss": [{"name": "semicircle_uncertainty", "weight": 1.0, "key": "unc_psi", "params": {"gamma": 5.0}}],
+        })
+        tr = Trainer(cfg, os.path.join(tmp, "probe_run"))
+        before_bb = {k: v.detach().clone() for k, v in tr.raw_model.named_parameters() if "unc_head" not in k}
+        before_uh = {k: v.detach().clone() for k, v in tr.raw_model.named_parameters() if "unc_head" in k}
+        tr.fit()
+        for k, v in tr.raw_model.named_parameters():
+            if "unc_head" not in k:
+                assert torch.equal(v.detach(), before_bb[k]), f"Frozen backbone param {k} mutated during probe!"
+        moved = any((v.detach() - before_uh[k]).abs().max().item() > 0.0 for k, v in tr.raw_model.named_parameters() if "unc_head" in k)
+        assert moved, "unc_head parameters did not update during frozen probe!"
+    print(f"[PASS] P3 SemicircleHead Jensen proof (U_det={u_det:.3f} vs U_bim={u_bim:.3f}, AUROC={auroc:.3f}) + Frozen Probe Trainer")
+
+
+def test_p4_physical_unitarity_and_boundary_leakage():
+    torch.manual_seed(11)
+    prop = PhysicalUnitaryMultiGroupPropagator3D(
+        channels=8, cond_dims=3, use_channel_mix=True, use_physical_spacing=True,
+        ref_spacing_mm=2.5, boundary_mode="periodic",
+    )
+    # Random non-zero parameters so Q != I and phase_basis != 0
+    with torch.no_grad():
+        prop.base.phase_basis.normal_(0.0, 0.5)
+        prop.base.drift_b.normal_(0.0, 0.3)
+        prop.channel_mix.m_r.normal_(0.0, 0.4)
+        prop.channel_mix.m_i.normal_(0.0, 0.4)
+
+    z = torch.complex(torch.randn(1, 8, 12, 12, 16), torch.randn(1, 8, 12, 12, 16))
+    cond = torch.tensor([[1.0, 1.0, 0.0]])
+
+    # Exact Theorem 2 unitarity across extreme hospital spacings (0.8..3.9 mm)!
+    for sp_vals in ((0.8, 1.0, 1.0), (2.5, 2.5, 2.5), (3.9, 1.5, 2.2)):
+        sp = torch.tensor([list(sp_vals)], dtype=torch.float32)
+        ur, ui = prop.compute_physical_symbol((12, 12, 16), cond, sp, z.device, torch.float32)
+        mod_err = (torch.sqrt(ur.square() + ui.square()) - 1.0).abs().max().item()
+        assert mod_err < 1e-5, f"Theorem 2 violated at spacing {sp_vals}: {mod_err}"
+
+        out = prop(z, cond, spacing=sp, ckpt_symbol=False)
+        e_in = (z.real.square() + z.imag.square()).sum().item()
+        e_out = (out.real.square() + out.imag.square()).sum().item()
+        rel_err = abs(e_out - e_in) / max(e_in, 1e-8)
+        assert rel_err < 1e-5, f"Parseval energy error at spacing {sp_vals}: {rel_err}"
+
+    # Verify spacing change actually changes the propagation output (spacing-aware!)
+    o_fine = prop(z, cond, spacing=torch.tensor([[0.8, 2.5, 2.5]]), ckpt_symbol=False)
+    o_coarse = prop(z, cond, spacing=torch.tensor([[3.9, 2.5, 2.5]]), ckpt_symbol=False)
+    assert (o_fine - o_coarse).abs().mean().item() > 1e-2, "Physical spacing had no effect!"
+
+    # Verify PML is strictly non-expansive (||out||_2 <= ||in||_2) and Neumann/PML suppress border wrap-around!
+    impulse = torch.zeros((1, 4, 16, 16, 16), dtype=torch.complex64)
+    impulse[:, :, 0, 8, 8] = 10.0 + 0.0j  # hot truncated border at z=0!
+    prop_per = PhysicalUnitaryMultiGroupPropagator3D(4, boundary_mode="periodic", boundary_pad=4)
+    prop_neu = PhysicalUnitaryMultiGroupPropagator3D(4, boundary_mode="neumann", boundary_pad=4)
+    prop_pml = PhysicalUnitaryMultiGroupPropagator3D(4, boundary_mode="pml", boundary_pad=4)
+    with torch.no_grad():
+        for pr in (prop_per, prop_neu, prop_pml):
+            pr.base.log_s.fill_(1.5)  # strong scatter dispersion -> obvious periodic wrap-around
+    o_per = prop_per(impulse, cond, ckpt_symbol=False)
+    o_neu = prop_neu(impulse, cond, ckpt_symbol=False)
+    o_pml = prop_pml(impulse, cond, ckpt_symbol=False)
+    leak_per = o_per[:, :, -1].abs().max().item()
+    leak_neu = o_neu[:, :, -1].abs().max().item()
+    leak_pml = o_pml[:, :, -1].abs().max().item()
+    assert leak_pml < leak_per * 0.25, f"PML did not suppress opposite-wall wrap-around: pml={leak_pml} vs per={leak_per}"
+    assert leak_neu < leak_per * 0.25, f"Neumann did not suppress opposite-wall wrap-around: neu={leak_neu} vs per={leak_per}"
+    assert o_pml.abs().square().sum().item() <= impulse.abs().square().sum().item() + 1e-3, "PML exceeded non-expansive bound!"
+    print(f"[PASS] P4 Physical-mm Theorem 2 exact (<1e-5) + Boundary wrap-around cut (per={leak_per:.3f} -> neu={leak_neu:.4f}, pml={leak_pml:.4f})")
+
+
+def test_p2_structure_graph_and_p1_mobius_and_mod4():
+    torch.manual_seed(19)
+    # 1. P2+E7 StructureGraphPhasorBlock3D: exact Step-0 identity + strict Theorem 3 V_I >= 0.05!
+    sg = StructureGraphPhasorBlock3D(channels=16, d_attn=8, cond_dims=3, min_vi=0.05)
+    b = _tiny_batch(shape=(16, 16, 20))  # non-multiple-of-32 W=20 tests exact padding alignment!
+    x_pad = F.pad(b["data"], (0, 12, 0, 16, 0, 16))  # (32, 32, 32) -> /4 = (8, 8, 8)
+    pr = torch.randn(1, 16, 8, 8, 8)
+    pi = torch.randn(1, 16, 8, 8, 8)
+    vr = torch.randn(1, 16, 8, 8, 8)
+    vi = F.softplus(torch.randn(1, 16, 8, 8, 8)) + 0.05
+    vr0, vi0 = sg(pr, pi, vr, vi, b["cond"], b, x_pad)
+    assert (vr0 - vr).abs().max().item() < 1e-6, "StructureGraph Step-0 identity failed on V_R!"
+    assert (vi0 - vi).abs().max().item() < 1e-6, "StructureGraph Step-0 identity failed on V_I!"
+    with torch.no_grad():
+        sg.to_v_film.weight.normal_(0.0, 5.0)
+        sg.to_v_film.bias.normal_(0.0, 5.0)
+    vr1, vi1 = sg(pr, pi, vr, vi, b["cond"], b, x_pad)
+    assert (vi1 >= 0.05 - 1e-7).all(), f"Theorem 3 V_I >= 0.05 violated! min={vi1.min().item()}"
+
+    # 2. P1 Redheffer-Mobius update: exact identity at upd==phi + smooth outlier capping
+    sigma = torch.full((1, 4, 1, 1, 1), 1.5)
+    fr, fi = torch.randn(1, 4, 4, 4, 4) * 0.5, torch.randn(1, 4, 4, 4, 4) * 0.5
+    ir, ii = _redheffer_mobius_update(fr, fi, fr, fi, sigma)
+    assert (ir - fr).abs().max().item() < 1e-5 and (ii - fi).abs().max().item() < 1e-5, "MobiusRes identity failed!"
+    huge = torch.full_like(fr, 1e4).requires_grad_(True)
+    or_, oi_ = _redheffer_mobius_update(fr, fi, huge, fi, sigma)
+    mag_max = torch.sqrt(or_.square() + oi_.square()).max().item()
+    assert mag_max <= 1.5 / (0.04 ** 0.5) + 1e-3, f"MobiusRes failed to bound 1e4 outlier: {mag_max}"
+    (or_.sum() + oi_.sum()).backward()
+    assert torch.isfinite(huge.grad).all(), "Non-finite grad in MobiusRes under 1e4 outlier!"
+
+    # 3. Mod 4 MobiusDoseCalibrator: exact identity at dt=0, exact invertibility, monotonicity!
+    cal = MobiusDoseCalibrator(gamma=5.0, n_structures=30)
+    dose = torch.rand(1, 1, 8, 8, 8) * 8.0
+    dose[:, :, :2] = 0.0
+    d0 = cal(dose)
+    assert (d0 - dose).abs().max().item() < 1e-5, "MobiusDoseCalibrator identity at dt=0 failed!"
+    with torch.no_grad():
+        cal.delta_t.fill_(0.45)
+        cal.struct_delta_t[7] = -0.30
+    s_idx = torch.zeros(1, 8, 8, 8, dtype=torch.long)
+    s_idx[:, 4:, :, :] = 7
+    d_fwd = cal(dose, struct_idx=s_idx, inverse=False)
+    d_inv = cal(d_fwd, struct_idx=s_idx, inverse=True)
+    inv_err = (d_inv - dose).abs().max().item()
+    assert (d_fwd >= 0.0).all(), "Negative calibrated dose!"
+    assert (d_fwd[:, :, 2:4] >= dose[:, :, 2:4] - 1e-5).all(), "Positive dt should boost dose monotonically!"
+    assert inv_err < 1e-4, f"MobiusDoseCalibrator invertibility error: {inv_err}"
+    print(f"[PASS] P2+E7 Thm 3 intact + P1 MobiusRes bounded (max={mag_max:.2f}) + Mod 4 exact inverse (err={inv_err:.2e})")
+
+
+def test_all_ofat_modes_ddp_grads_and_configs():
+    # Verify every OFAT YAML loads and builds cleanly, AND every v3 crossover passes 100%-finite-grad DDP check!
+    yaml_dir = ROOT / "configs" / "experiments" / "fyp2"
+    ofat_yamls = [
+        "v3_p3_probe.yaml",
+        "v3_p3_joint.yaml",
+        "v3_p4_phys.yaml",
+        "v3_p4_neumann.yaml",
+        "v3_p4_pml.yaml",
+        "v3_p2_graph.yaml",
+        "v3_p2_voxel.yaml",
+        "v3_p1_mobius.yaml",
+        "cbno3d_v3_full.yaml",
+    ]
+    for yname in ofat_yamls:
+        cfg = load_config(str(yaml_dir / yname))
+        assert cfg.model.name == "cbno3d_v3", f"{yname} did not resolve to cbno3d_v3"
+
+    # Full DDP find_unused_parameters=False gradient audit across every crossover flag
+    presets = [
+        ("p3_joint", dict(use_semicircle_unc=True)),
+        ("p4_phys_neumann", dict(use_physical_spacing=True, boundary_mode="neumann", boundary_pad=2)),
+        ("p4_phys_pml", dict(use_physical_spacing=True, boundary_mode="pml", boundary_pad=2)),
+        ("p2_graph", dict(phasor_mode="structure_graph", phasor_dim=8)),
+        ("p2_voxel", dict(phasor_mode="voxel", phasor_dim=8)),
+        ("p1_mobius_se", dict(use_mobius_res=True, use_se_potential=True)),
+        ("full_all", dict(
+            use_semicircle_unc=True, use_physical_spacing=True, boundary_mode="pml", boundary_pad=2,
+            phasor_mode="structure_graph", phasor_dim=8, use_mobius_res=True, use_se_potential=True,
+        )),
+    ]
+    batch = _tiny_batch(bs=1, shape=(16, 16, 20), spacing=(3.0, 2.0, 2.0))
+    unc_loss_fn = SemicircleUncertaintyLoss(gamma=5.0)
+    for name, extra in presets:
+        m = CBNO3Dv3(
+            in_channels=10, c_global=16, c_mid=8, c_fine=4, n_global_layers=2, n_mid_layers=1, n_fine_steps=1,
+            groups_global=2, groups_mid=1, groups_fine=1, checkpoint_mode="fine", **extra,
+        )
+        m.train()
+        out = m(batch)
+        loss = (out["pred"] - batch["label"]).abs().mean()
+        loss = loss + 0.2 * (out["pred_mid"] - F.adaptive_avg_pool3d(batch["label"], out["pred_mid"].shape[-3:])).abs().mean()
+        loss = loss + 0.1 * (out["pred_global"] - F.adaptive_avg_pool3d(batch["label"], out["pred_global"].shape[-3:])).abs().mean()
+        if "unc_psi" in out:
+            loss = loss + 0.05 * unc_loss_fn(out["unc_psi"], batch["label"], batch)
+        loss.backward()
+        missing = [k for k, p in m.named_parameters() if p.requires_grad and p.grad is None]
+        nonfin = [k for k, p in m.named_parameters() if p.requires_grad and not torch.isfinite(p.grad).all()]
+        assert not missing, f"{name}: DDP unused params (grad is None): {missing}"
+        assert not nonfin, f"{name}: non-finite grads: {nonfin}"
+    print(f"[PASS] All {len(ofat_yamls)} OFAT YAMLs + all {len(presets)} crossover modes passed 100%-finite-grad DDP check!")
+
+
+def test_full_crop_shape_128x128x208():
+    m = CBNO3Dv3(
+        in_channels=10, c_global=16, c_mid=8, c_fine=4, n_global_layers=1, n_mid_layers=1, n_fine_steps=1,
+        groups_global=2, groups_mid=1, groups_fine=1, checkpoint_mode="none",
+        use_semicircle_unc=True, use_physical_spacing=True, boundary_mode="pml", boundary_pad=4,
+        phasor_mode="structure_graph", phasor_dim=8, use_mobius_res=True, use_se_potential=True,
+    ).eval()
+    batch = _tiny_batch(bs=1, shape=(128, 128, 208), spacing=(3.0, 2.0, 2.0))
+    with torch.no_grad():
+        out = m(batch)
+    assert tuple(out["pred"].shape) == (1, 1, 128, 128, 208)
+    assert tuple(out["pred_mid"].shape) == (1, 1, 64, 64, 104)
+    assert tuple(out["pred_global"].shape) == (1, 1, 32, 32, 52)
+    assert tuple(out["unc_psi"].shape) == (1, 2, 128, 128, 208)
+    assert tuple(out["unc_map"].shape) == (1, 1, 128, 128, 208)
+    assert torch.isfinite(out["pred"]).all() and torch.isfinite(out["unc_map"]).all()
+    print("[PASS] Full 128x128x208 crop forward shape & finiteness verified with ALL crossovers active!")
+
+
+if __name__ == "__main__":
+    test_v2_v3_exact_compatibility()
+    test_vectorized_geud_exact_equivalence()
+    test_p3_semicircle_jensen_and_frozen_probe()
+    test_p4_physical_unitarity_and_boundary_leakage()
+    test_p2_structure_graph_and_p1_mobius_and_mod4()
+    test_all_ofat_modes_ddp_grads_and_configs()
+    test_full_crop_shape_128x128x208()
+    print("\nALL 7 CBNO-3D v3 THEOREM & REGRESSION TESTS PASSED!")

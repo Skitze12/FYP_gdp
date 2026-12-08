@@ -129,6 +129,23 @@ class CachedGDPHMMDataset(Dataset):
         self.oar_mode = str(cfg.get("oar_mode", "ordinal")).lower()
         self.ct_density = bool(cfg.get("ct_density", False))
         self.extra = list(cfg.get("extra_channels", []) or [])
+        self.default_spacing = tuple(float(v) for v in cfg.get("default_spacing", [2.5, 2.5, 2.5]))
+        self.spacing_map = {}
+        sp_path = cfg.get("spacing_json")
+        if sp_path:
+            p_sp = Path(sp_path)
+            if not p_sp.is_absolute() and not p_sp.exists():
+                alt = self.root / sp_path
+                if alt.exists():
+                    p_sp = alt
+            if p_sp.exists():
+                with open(p_sp) as f:
+                    raw_sp = json.load(f)
+                for k, v in raw_sp.items():
+                    if isinstance(v, (list, tuple)) and len(v) == 3:
+                        self.spacing_map[str(k)] = (float(v[0]), float(v[1]), float(v[2]))
+            else:
+                raise FileNotFoundError(f"cfg.data.spacing_json not found: {sp_path}")
         self.aug = dict(cfg.get("augment", None) or {})
         for k in self.aug:
             if k not in ("shift", "ct_noise", "flip_hw", "flip_h", "flip_w", "rot90_hw"):
@@ -170,6 +187,9 @@ class CachedGDPHMMDataset(Dataset):
                 label = np.rot90(label, k=k, axes=(-2, -1))
                 body = np.rot90(body, k=k, axes=(-2, -1))
                 extras = tuple(np.rot90(e, k=k, axes=(-2, -1)) for e in extras)
+            self._last_rot90_k = k
+        else:
+            self._last_rot90_k = 0
         s = int(self.aug.get("shift", 0))
         if s > 0:
             dz, dy, dx = (int(rng.integers(-s, s + 1)) for _ in range(3))
@@ -234,17 +254,24 @@ class CachedGDPHMMDataset(Dataset):
             parts.append(dist)
         data = np.stack(parts).astype(np.float32, copy=False)
         lvl, oidx = a["lvl_struct"], a["oar_idx"]                            # PTV level map and OAR index map (used by the structure-wise losses)
+        self._last_rot90_k = 0
         if self.phase == "train" and self.aug:
             data, label, body, (lvl, oidx) = self._augment(data, label, body, (lvl, oidx))
-            beam, angle = data[5], data[6]                                   # keep the returned beam / angle plates consistent with the shifted stack
+
+        # Physical voxel spacing (dz, dy, dx) in mm from optional spacing_json sidecar (zero cache rebuild!)
+        raw_pid = str(row.pid) if "pid" in self.man.columns else str(row.id).split("+")[0]
+        sp = self.spacing_map.get(str(row.id), self.spacing_map.get(raw_pid, self.default_spacing))
+        if self._last_rot90_k % 2 == 1:
+            sp = (sp[0], sp[2], sp[1])  # 90/270-deg rotation in (Y, X) swaps dy <-> dx
 
         site_oh = [float(row.site) < 1.5, float(row.site) >= 1.5]
         cond = np.array([float(row.isVMAT)] + [float(s) for s in site_oh] + [float(int(row.cohort) == c) for c in range(1, 6)], np.float32)
         T = torch.from_numpy
+        data_t = T(np.ascontiguousarray(data))
         return {
-            "data": T(np.ascontiguousarray(data)), "label": T(np.ascontiguousarray(label[None])), "body": T(np.ascontiguousarray(body[None])),
-            "beam_plate": T(np.ascontiguousarray(beam[None])), "angle_plate": T(np.ascontiguousarray(angle[None])),
-            "prompt": T(prompt), "cond": T(cond),
+            "data": data_t, "label": T(np.ascontiguousarray(label[None])), "body": T(np.ascontiguousarray(body[None])),
+            "beam_plate": data_t[5:6], "angle_plate": data_t[6:7],
+            "prompt": T(prompt), "cond": T(cond), "spacing": T(np.array(sp, np.float32)),
             "ptv_lvl": T(np.ascontiguousarray(lvl)), "oar_idx": T(np.ascontiguousarray(oidx)),
             "prescrbed_dose": T(np.array([row.rx_high, row.rx_mid, row.rx_low], np.float32)),
             "id": str(row.id), "ori_img_size": T(a["ori_shape"].astype(np.int64)), "ori_isocenter": T(a["iso"].astype(np.float64)),

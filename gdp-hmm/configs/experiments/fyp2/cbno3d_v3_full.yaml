@@ -1,0 +1,18 @@
+# CBNO-3D v3 Full Tier-1 Candidate: P3 SemicircleHead + P4 Physical-mm/PML + P2/E7 Structure-Graph PhasorAttn + E6 3D-SE
+# (Use strictly AFTER verifying each OFAT arm above; prune any module that fails leave-one-out!)
+_base_: [v3_p3_joint.yaml]
+
+model:
+  params:
+    use_semicircle_unc: true
+    unc_gamma: 5.0
+    unc_hidden: 16
+    use_physical_spacing: true
+    ref_spacing_mm: 2.5
+    boundary_mode: pml
+    boundary_pad: 4
+    mid_boundary_mode: periodic
+    phasor_mode: structure_graph
+    phasor_dim: 32
+    use_mobius_res: false            # Enable only if V3_p1_mob beats anchor OFAT
+    use_se_potential: true

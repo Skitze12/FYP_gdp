@@ -1,0 +1,39 @@
+model:
+  name: cbno3d_v3
+  params:
+    c_global: 64
+    c_mid: 24
+    c_fine: 8
+    n_global_layers: 4
+    n_mid_layers: 2
+    n_fine_steps: 1
+    groups_global: 2
+    groups_mid: 1
+    groups_fine: 1
+    cond_dims: 3
+    anat_channels: 5
+    phase_basis_size: [8, 8, 8]
+    complex_act: modsilu
+    use_local_dw: true
+    use_channel_mix: true
+    use_coherent_primary: true
+    min_vi: 0.05
+    readout_mode: born_amp
+    deep_supervision: true
+    use_checkpoint: true
+    checkpoint_mode: fine
+    # Strictly-OFAT CPN-Net Crossover Switches (all OFF by default -> exact CBNO-3D v2 anchor)
+    use_semicircle_unc: false
+    unc_gamma: 5.0
+    unc_hidden: 16
+    detach_unc_backbone: false
+    use_physical_spacing: false
+    ref_spacing_mm: 2.5
+    boundary_mode: periodic
+    boundary_pad: 4
+    mid_boundary_mode: periodic
+    phasor_mode: none
+    phasor_dim: 32
+    use_mobius_res: false
+    mobius_alpha_max: 0.8
+    use_se_potential: false

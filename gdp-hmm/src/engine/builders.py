@@ -16,9 +16,22 @@ def build_optimizer(cfg, model):
     groups = [g for g in groups if len(g["params"]) > 0]
     name = str(t.get("optimizer", "adamw")).lower()
     lr = float(t.lr)
+    use_fused = bool(t.get("fused_optimizer", True)) and len(groups) > 0 and all(
+        p.is_cuda for g in groups for p in g["params"]
+    )
     if name == "adamw":
+        if use_fused:
+            try:
+                return torch.optim.AdamW(groups, lr=lr, betas=tuple(t.get("betas", [0.9, 0.999])), fused=True)
+            except (TypeError, RuntimeError):
+                pass
         return torch.optim.AdamW(groups, lr=lr, betas=tuple(t.get("betas", [0.9, 0.999])))
     if name == "adam":
+        if use_fused:
+            try:
+                return torch.optim.Adam(groups, lr=lr, betas=tuple(t.get("betas", [0.9, 0.999])), fused=True)
+            except (TypeError, RuntimeError):
+                pass
         return torch.optim.Adam(groups, lr=lr, betas=tuple(t.get("betas", [0.9, 0.999])))
     if name == "sgd":
         return torch.optim.SGD(groups, lr=lr, momentum=float(t.get("momentum", 0.99)), nesterov=True)

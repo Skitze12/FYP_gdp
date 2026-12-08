@@ -1,0 +1,7 @@
+# Arm V3_p2_graph: CBNO-3D v2 + Mask-Pooled Structure-Graph Complex Phasor Attention at /4 (<1 ms, <5 MB VRAM)
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+model:
+  params:
+    phasor_mode: structure_graph
+    phasor_dim: 32
