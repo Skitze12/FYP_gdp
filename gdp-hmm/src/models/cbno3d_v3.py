@@ -786,6 +786,32 @@ class MobiusDoseCalibrator(nn.Module):
 
 
 # ---------------------------------------------------------------------------
+# Primary Incident Field with explicit channel indices (safe under OneHotOAR!)
+# ---------------------------------------------------------------------------
+class PrimaryIncidentFieldV3(nn.Module):
+    """Exact state_dict parity with PrimaryIncidentField3D (raw_a_ptv, raw_a_beam),
+    with configurable body_channel / beam_channel so OneHotOAR (39 ch) reads true body (32) & beam (34)."""
+
+    def __init__(self, in_channels: int, body_channel: int = 3, beam_channel: int = 5):
+        super().__init__()
+        self.body_channel = int(body_channel)
+        self.beam_channel = int(beam_channel)
+        self.has_phys_channels = int(in_channels) > max(self.body_channel, self.beam_channel)
+        self.raw_a_ptv = nn.Parameter(torch.tensor(0.30))
+        self.raw_a_beam = nn.Parameter(torch.tensor(-0.85))
+
+    def forward(self, x_pad: torch.Tensor) -> torch.Tensor:
+        a_ptv = F.softplus(self.raw_a_ptv)
+        a_beam = F.softplus(self.raw_a_beam)
+        if self.has_phys_channels:
+            ptv_rx = torch.maximum(x_pad[:, 0:1].float(), x_pad[:, 1:2].float()).clamp_min(0.0)
+            body = (x_pad[:, self.body_channel : self.body_channel + 1].float() > 0.5).float()
+            beam = x_pad[:, self.beam_channel : self.beam_channel + 1].float().clamp_min(0.0)
+            return (a_ptv * ptv_rx + a_beam * beam) * body
+        return a_ptv * x_pad[:, 0:1].float().clamp_min(0.0) + 0.0 * a_beam
+
+
+# ---------------------------------------------------------------------------
 # CBNO-3D v3 Main Model (100% v2-weight-compatible + modular OFAT switches)
 # ---------------------------------------------------------------------------
 @MODELS.register("cbno3d_v3")
@@ -807,6 +833,8 @@ class CBNO3Dv3(nn.Module):
         groups_fine: int = 1,
         cond_dims: int = 3,
         anat_channels: int = 5,
+        body_channel: int = 3,
+        beam_channel: int = 5,
         phase_basis_size=(8, 8, 8),
         complex_act: str = "modsilu",
         use_local_dw: bool = True,
@@ -870,7 +898,11 @@ class CBNO3Dv3(nn.Module):
         self.source_enc = MultiScaleComplexSourceEncoder3D(
             in_channels, c_fine=c_fine, c_mid=c_mid, c_global=c_global, anat_channels=anat_channels
         )
-        self.primary_field = PrimaryIncidentField3D(in_channels) if self.use_coherent_primary else None
+        self.primary_field = (
+            PrimaryIncidentFieldV3(in_channels, body_channel=body_channel, beam_channel=beam_channel)
+            if self.use_coherent_primary
+            else None
+        )
 
         # Regime I: Global Compton Photon Scattering (/4) + P4 physical-mm & bounded Neumann/PML + P1 optional MobiusRes
         self.init_prop_g = PhysicalUnitaryMultiGroupPropagator3D(

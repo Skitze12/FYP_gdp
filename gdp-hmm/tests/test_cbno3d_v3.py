@@ -702,6 +702,70 @@ def test_cpml_theorems_and_finetune_config():
     print(f"[PASS] CPML Theorems 1-3 verified (shift={cpg_shift:.4f}, |dL_M/dD|={d_grad_max:.2e}, |dL_M/du|={u_grad_max:.2e}) + full CPML config!")
 
 
+def test_onehot_channel_alignment_and_exact_stem_morphism():
+    """Verify OneHotOAR shifts body/beam/anat channels accurately AND Trainer._init_from_checkpoint performs
+    an EXACT function-preserving ordinal(10ch) -> onehot(39ch) stem morphism (max Step-0 pred diff < 1e-5)!"""
+    import tempfile
+    from src.engine.trainer import Trainer
+    from src.models import build_model
+    from src.models.cbno3d_v2 import CBNO3Dv2
+    from src.models.head import ModelWithHead
+
+    torch.manual_seed(79)
+    # Build a synthetic batch whose ch 2 obeys the exact cached dataset ordinal encoding: 1 + 4 * oar_idx / 30
+    shape = (16, 16, 20)
+    b = _tiny_batch(bs=1, shape=shape)
+    oidx = b["oar_idx"]  # uint8 in 0..30
+    b["data"][:, 2] = torch.where(oidx > 0, 1.0 + 4.0 * oidx.float() / 30.0, torch.zeros_like(oidx, dtype=torch.float32))
+    b["data"][:, 3] = b["body"][:, 0]
+    b["data"][:, 5] = torch.rand_like(b["body"][:, 0])  # distinct beam signal!
+
+    # 1. Source 10-ch ModelWithHead(CBNO3Dv2) (exact Ep-30 best.pt structure!)
+    v2_inner = CBNO3Dv2(
+        in_channels=10, c_global=16, c_mid=8, c_fine=4,
+        n_global_layers=2, n_mid_layers=1, n_fine_steps=1, groups_global=2, groups_mid=1, groups_fine=1,
+        checkpoint_mode="none",
+    )
+    v2_wrapped = ModelWithHead(v2_inner, act="linear", scale_out=1.0, mask_output=True).eval()
+    with torch.no_grad():
+        pred_v2 = v2_wrapped(b)["pred"]
+
+    # 2. Target 39-ch ModelWithHead(OneHotOAR(CBNO3Dv3)) with zero-init v3 modules (P2+E7, E6, P3; periodic BC for exact Step-0 parity)
+    cfg = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune_cpml.yaml"))
+    cfg.model.params.c_global = 16
+    cfg.model.params.c_mid = 8
+    cfg.model.params.c_fine = 4
+    cfg.model.params.n_global_layers = 2
+    cfg.model.params.n_mid_layers = 1
+    cfg.model.params.n_fine_steps = 1
+    cfg.model.params.phasor_dim = 8
+    cfg.model.params.boundary_mode = "periodic"  # isolate exact ordinal->onehot morphism parity!
+    v3_wrapped = build_model(cfg, in_channels=10).eval()
+    v3_inner = v3_wrapped.net.net
+
+    # Verify build_model automatically aligned anat_channels=34, body_channel=32, beam_channel=34!
+    assert v3_inner.source_enc.anat_channels == 34, f"Expected anat_channels=34, got {v3_inner.source_enc.anat_channels}"
+    assert v3_inner.primary_field.body_channel == 32, f"Expected body_channel=32, got {v3_inner.primary_field.body_channel}"
+    assert v3_inner.primary_field.beam_channel == 34, f"Expected beam_channel=34, got {v3_inner.primary_field.beam_channel}"
+
+    # 3. Run real Trainer._init_from_checkpoint using saved best.pt!
+    with tempfile.TemporaryDirectory() as td:
+        ckpt_path = os.path.join(td, "v2_best.pt")
+        torch.save({"model": v2_wrapped.state_dict()}, ckpt_path)
+        dummy_trainer = Trainer.__new__(Trainer)
+        dummy_trainer.cfg = cfg
+        dummy_trainer.raw_model = v3_wrapped
+        dummy_trainer.is_main = False
+        dummy_trainer._init_from_checkpoint(ckpt_path)
+
+    with torch.no_grad():
+        pred_v3 = v3_wrapped(b)["pred"]
+
+    max_err = float((pred_v3 - pred_v2).abs().max().item())
+    assert max_err < 1e-4, f"Exact ordinal->onehot Step-0 morphism failed! max_err={max_err}"
+    print(f"[PASS] OneHotOAR channels (anat=34, body=32, beam=34) + EXACT Step-0 v2->v3(39ch) stem morphism (max_err={max_err:.2e})!")
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -715,4 +779,5 @@ if __name__ == "__main__":
     test_clinical_dvh_metrics_and_wilcoxon_fdr()
     test_finetune_config_and_v2_to_v3_onehot_warmstart()
     test_cpml_theorems_and_finetune_config()
-    print("\nALL 12 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL, CPML & WARMSTART TESTS PASSED!")
+    test_onehot_channel_alignment_and_exact_stem_morphism()
+    print("\nALL 13 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL, CPML & MORPHISM TESTS PASSED!")

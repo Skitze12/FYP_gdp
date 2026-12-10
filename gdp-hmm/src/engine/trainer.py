@@ -172,24 +172,79 @@ class Trainer:
 
     # ------------------------------------------------------------------ state
     def _init_from_checkpoint(self, path):
-        """Warm-start matching weights (strict=False), supporting wrapper or inner-net state_dicts (e.g. v2 -> v3)."""
+        """Warm-start matching weights (strict=False), supporting wrapper/inner state_dicts (e.g. v2 -> v3)
+        AND exact function-preserving ordinal -> OneHotOAR stem morphism (zero Step-0 warm-start shock!)."""
         ck = load_checkpoint(path)
-        sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
+        # Prefer EMA weights when warm-starting from a last.pt checkpoint (best.pt already stores EMA in ck["model"])
+        ema_sd = ck.get("ema", {}).get("module") if isinstance(ck, dict) and isinstance(ck.get("ema"), dict) else None
+        sd = ema_sd if ema_sd is not None else (ck["model"] if isinstance(ck, dict) and "model" in ck else ck)
+
+        # Strip optional leading "net." prefixes when comparing wrapped vs unwrapped models (e.g. ModelWithHead -> OneHotOAR -> net)
+        def _strip_net(d):
+            if d and all(k.startswith("net.") for k in d):
+                return {k[4:]: v for k, v in d.items()}
+            return d
+
+        sd_variants = [sd]
+        cur = sd
+        for _ in range(2):
+            nxt = _strip_net(cur)
+            if nxt is not cur:
+                sd_variants.append(nxt)
+                cur = nxt
+
         inner = getattr(self.raw_model, "net", None)
         candidates = [m for m in (self.raw_model, inner, getattr(inner, "net", None)) if m is not None]
-        best_target, best_matched = self.raw_model, -1
+        best_target, best_sd, best_matched = self.raw_model, sd, -1
         for cand in candidates:
             csd = cand.state_dict()
-            matched = sum(1 for k, v in sd.items() if k in csd and csd[k].shape == v.shape)
-            if matched > best_matched:
-                best_target, best_matched = cand, matched
+            for sdv in sd_variants:
+                matched = sum(1 for k, v in sdv.items() if k in csd and csd[k].shape == v.shape)
+                if matched > best_matched:
+                    best_target, best_sd, best_matched = cand, sdv, matched
+
         csd = best_target.state_dict()
-        filtered = {k: v for k, v in sd.items() if k in csd and csd[k].shape == v.shape}
+        filtered = {k: v for k, v in best_sd.items() if k in csd and csd[k].shape == v.shape}
+
+        # Exact function-preserving ordinal -> OneHotOAR input-stem morphism:
+        # maps ch 2 (ordinal OAR = 1 + 4*k/30 if norm_oar else k) -> 30 binary OAR channels so y_v3(x_39) == y_v2(x_10)!
+        morphed = 0
+        data_cfg = self.cfg.get("data", {}) or {}
+        if str(data_cfg.get("oar_mode", "ordinal")).lower() == "onehot":
+            n_cls = int(data_cfg.get("n_oar_classes", 30))
+            norm_oar = bool(data_cfg.get("norm_oar", True))
+            extra = n_cls - 1
+            for k, v in best_sd.items():
+                if k in filtered or k not in csd:
+                    continue
+                tgt_t = csd[k]
+                if (
+                    v.ndim == 5
+                    and tgt_t.ndim == 5
+                    and v.shape[0] == tgt_t.shape[0]
+                    and v.shape[2:] == tgt_t.shape[2:]
+                    and (tgt_t.shape[1] - v.shape[1]) == extra
+                    and v.shape[1] >= 3
+                ):
+                    w_new = torch.zeros_like(tgt_t, device=v.device, dtype=v.dtype)
+                    w_new[:, :2] = v[:, :2]
+                    if v.shape[1] > 3:
+                        w_new[:, 2 + n_cls :] = v[:, 3:]
+                    alphas = torch.tensor(
+                        [(1.0 + 4.0 * idx / 30.0) if norm_oar else float(idx) for idx in range(1, n_cls + 1)],
+                        device=v.device,
+                        dtype=v.dtype,
+                    ).view(1, n_cls, 1, 1, 1)
+                    w_new[:, 2 : 2 + n_cls] = v[:, 2:3] * alphas
+                    filtered[k] = w_new
+                    morphed += 1
+
         res = best_target.load_state_dict(filtered, strict=False)
         if self.is_main:
+            m_str = f", morphed_onehot_stems={morphed}" if morphed else ""
             self.log.info(
-                f"init_from={path}: loaded {len(filtered)}/{len(csd)} tensors "
-                f"(missing={len(res.missing_keys)}, skipped_src={len(sd) - len(filtered)})"
+                f"init_from={path}: loaded {len(filtered)}/{len(csd)} tensors{m_str} "
+                f"(missing={len(res.missing_keys)}, skipped_src={len(best_sd) - len(filtered)})"
             )
 
     def _apply_trainable_prefixes(self, prefixes):

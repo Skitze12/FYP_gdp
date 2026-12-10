@@ -488,16 +488,19 @@ class ComplexIsodosePhasorLoss(nn.Module):
 
             for tau in self.taus:
                 pr, pi = self._cayley_phasor(p, tau)
-                tr, ti = self._cayley_phasor(t, tau)
+                with torch.no_grad():
+                    tr, ti = self._cayley_phasor(t, tau)
+                er = pr - tr
+                ei = pi - ti
                 if body is not None:
-                    pr, pi = pr * body, pi * body
-                    tr, ti = tr * body, ti * body
+                    er = er * body
+                    ei = ei * body
 
                 scale_loss = p.new_zeros(())
 
                 # 1. Pointwise Hermitian Charbonnier chord alignment (strictly convex in phase space)
                 if self.chord_weight > 0.0:
-                    c2 = (pr - tr).square() + (pi - ti).square()
+                    c2 = er.square() + ei.square()
                     charb_c = torch.sqrt(c2 + eps_sq) - eps
                     if body is not None:
                         chord_l = (charb_c * body).flatten(1).sum(1).div(body_den).mean()
@@ -505,12 +508,12 @@ class ComplexIsodosePhasorLoss(nn.Module):
                         chord_l = charb_c.mean()
                     scale_loss = scale_loss + self.chord_weight * chord_l
 
-                # 2. Complex Isodose-Gradient Coupling (Theorem 2, edge-preserving Hermitian Charbonnier TV)
+                # 2. Complex Isodose-Gradient Coupling (Theorem 2; linearity of central diff cuts ops/VRAM in half!)
                 if self.grad_weight > 0.0:
                     g2 = None
                     for dim in (2, 3, 4):
-                        dr = _central_diff_fast(pr, dim) - _central_diff_fast(tr, dim)
-                        di = _central_diff_fast(pi, dim) - _central_diff_fast(ti, dim)
+                        dr = _central_diff_fast(er, dim)
+                        di = _central_diff_fast(ei, dim)
                         d2 = dr.square() + di.square()
                         g2 = d2 if g2 is None else (g2 + d2)
                     charb_g = torch.sqrt(g2 + eps_sq) - eps
@@ -520,13 +523,9 @@ class ComplexIsodosePhasorLoss(nn.Module):
                         grad_l = charb_g.mean()
                     scale_loss = scale_loss + self.grad_weight * grad_l
 
-                # 3. Non-Hermitian Full 3D Complex-Phasor FFT (breaks conjugate symmetry, bounded amplitude)
+                # 3. Non-Hermitian Full 3D Complex-Phasor FFT (linearity of FFT: F[p]-F[t] == F[p-t] -> 2x faster & 50% less VRAM!)
                 if self.fft_weight > 0.0:
-                    zp = torch.complex(pr, pi)
-                    zt = torch.complex(tr, ti)
-                    fp = torch.fft.fftn(zp, s=s_fft, dim=(-3, -2, -1), norm="ortho")
-                    ft = torch.fft.fftn(zt, s=s_fft, dim=(-3, -2, -1), norm="ortho")
-                    df = fp - ft
+                    df = torch.fft.fftn(torch.complex(er, ei), s=s_fft, dim=(-3, -2, -1), norm="ortho")
                     f_err = torch.sqrt(df.real.square() + df.imag.square() + eps_sq) - eps
                     if self.high_freq_boost > 0.0:
                         f_err = f_err * self._full_radial_weight(f_err.shape[-3:], p.device, p.dtype)
