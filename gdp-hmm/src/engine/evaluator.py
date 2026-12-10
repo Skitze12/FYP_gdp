@@ -28,8 +28,73 @@ def save_prediction(save_dir, case_id, pred_b, batch, b, cfg):
         np.save(os.path.join(save_dir, f"{case_id}.npy"), (pred_b.float() * div).cpu().numpy().astype(np.float16))
 
 
+_TTA_VIEWS = {
+    "none": ((),),
+    "false": ((),),
+    "flip_w": ((), (-1,)),
+    "flip_h": ((), (-2,)),
+    "flip_hw2": ((), (-2, -1)),
+    "flip_hw": ((), (-2,), (-1,), (-2, -1)),
+}
+_TTA_FLIP_KEYS = ("data", "body", "beam_plate", "angle_plate", "ptv_lvl", "oar_idx", "ptv", "oar")
+
+
+def _parse_tta_views(tta):
+    if tta is None or tta is False:
+        return _TTA_VIEWS["none"]
+    key = "flip_hw" if tta is True else str(tta).strip().lower()
+    if key not in _TTA_VIEWS:
+        raise ValueError(f"Unknown TTA mode '{tta}'. Expected one of {sorted(_TTA_VIEWS)}")
+    return _TTA_VIEWS[key]
+
+
+def _flip_batch(batch, dims):
+    if not dims:
+        return batch
+    ref_hw = batch["data"].shape[-2:] if isinstance(batch.get("data"), torch.Tensor) else None
+    flipped = dict(batch)
+    for k in _TTA_FLIP_KEYS:
+        v = batch.get(k)
+        if torch.is_tensor(v) and v.ndim >= 4 and (ref_hw is None or v.shape[-2:] == ref_hw):
+            flipped[k] = torch.flip(v, dims=dims)
+    return flipped
+
+
+def _forward_with_tta(model, batch, device, amp, views):
+    if len(views) == 1 and not views[0]:
+        with autocast_ctx(device, amp):
+            return model(batch)
+
+    acc = {}
+    first_out = None
+    inv_n = 1.0 / float(len(views))
+    for dims in views:
+        b_view = _flip_batch(batch, dims)
+        with autocast_ctx(device, amp):
+            o = model(b_view)
+        if not isinstance(o, dict):
+            o = {"pred": o}
+        if first_out is None:
+            first_out = dict(o)
+        for k, v in o.items():
+            if not torch.is_tensor(v):
+                continue
+            if k == "pred" or k.startswith("pred_") or k in ("unc_map", "unc_psi"):
+                vt = torch.flip(v.float(), dims=dims) if (dims and v.ndim >= 4) else v.float()
+                acc[k] = vt if k not in acc else (acc[k] + vt)
+
+    merged = dict(first_out)
+    for k, v_sum in acc.items():
+        merged[k] = v_sum * inv_n
+    # Exact Jensen total uncertainty: averaging semicircle vectors Psi_hat across views captures aleatoric + view epistemic variance
+    if "unc_psi" in merged and merged["unc_psi"].ndim == 5 and merged["unc_psi"].shape[1] == 2:
+        psi = merged["unc_psi"]
+        merged["unc_map"] = (1.0 - (psi[:, 0:1].square() + psi[:, 1:2].square())).clamp(0.0, 1.0)
+    return merged
+
+
 @torch.no_grad()
-def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none", limit_batches=None, save_dir=None):
+def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none", limit_batches=None, save_dir=None, tta=None):
     """Runs ``model`` over ``loader`` and returns ``{'mean': {metric: value}, 'cases': [per-case dicts]}``.
 
     The same function is used for validation during training and by test.py (and therefore for
@@ -37,6 +102,10 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
     """
     model.eval()
     metric_fns = {n: METRICS.get(n) for n in metric_names}
+    if tta is None:
+        tta = (cfg.get("val", {}) or {}).get("tta", "none")
+    views = _parse_tta_views(tta)
+
     cases, loss_sum, n_cases = [], 0.0, 0
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
@@ -45,8 +114,7 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
         if limit_batches is not None and i >= int(limit_batches):
             break
         batch = to_device(batch, device)
-        with autocast_ctx(device, amp):
-            out = model(batch)
+        out = _forward_with_tta(model, batch, device, amp, views)
         pred = out["pred"].float()
         bsz = pred.shape[0]
         batch_eval = {**batch, "_out": out}
@@ -69,7 +137,12 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
                     )
         n_cases += bsz
 
-    mean = {n: float(np.mean([c[n] for c in cases])) for n in metric_names} if cases else {}
+    mean = {}
+    if cases:
+        for n in metric_names:
+            arr = np.asarray([c[n] for c in cases], dtype=np.float64)
+            finite = arr[np.isfinite(arr)]
+            mean[n] = float(finite.mean()) if finite.size else float("nan")
     if loss_fn is not None and n_cases:
         mean["loss"] = loss_sum / n_cases
     return {"mean": mean, "cases": cases}

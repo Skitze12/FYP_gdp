@@ -24,7 +24,12 @@ def _maybe_compile(fn):
     if not hasattr(torch, "compile"):
         return fn
     try:
-        return torch.compile(fn)
+        # Prevent recompile_limit(8) fallback across (bs=2 train, bs=1 val/tail) x 3 scales (/4, /2, /1) x dtypes
+        dynamo = getattr(torch, "_dynamo", None)
+        if dynamo is not None and hasattr(dynamo, "config"):
+            if getattr(dynamo.config, "cache_size_limit", 8) < 64:
+                dynamo.config.cache_size_limit = 64
+        return torch.compile(fn, dynamic=True)
     except Exception:  # noqa: BLE001
         return fn
 

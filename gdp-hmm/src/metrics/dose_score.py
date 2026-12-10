@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import torch
 
@@ -176,3 +178,141 @@ def unc_p95_m5(pred, batch, cfg):
     if pairs is None:
         return torch.zeros(pred.shape[0], dtype=torch.float32)
     return torch.tensor([float(np.quantile(u, 0.95)) if u.size else 0.0 for u, _ in pairs], dtype=torch.float32)
+
+
+# ---------------------------------------------------------------------------
+# Clinical Plan-Quality Indices (Abdulkadir et al., Med Phys 2026, Sec 2.4 / Fig 5-6)
+# ---------------------------------------------------------------------------
+def _compute_clinical_bundle(pred, batch, cfg):
+    """Compute per-sample signed clinical endpoint errors once per batch and cache on ``batch``."""
+    cached = batch.get("_clinical_cache") if isinstance(batch, dict) else None
+    if isinstance(cached, dict):
+        return cached
+
+    div = float(cfg.data.get("dose_div_factor", 10))
+    ptv_scale = float(cfg.data.get("ptv_channel_scale", 1.0))
+    pred_gy = pred.float() * div
+    ref_gy = batch["label"].float() * div
+    body = batch["body"] > 0.5
+    bsz = pred_gy.shape[0]
+
+    ptv_lvl = batch.get("ptv_lvl")
+    rx_tensor = batch.get("prescrbed_dose")
+    data_tensor = batch.get("data")
+    spacing_tensor = batch.get("spacing")
+
+    out = {
+        "delta_hi": [],
+        "delta_ci100": [],
+        "delta_ci50": [],
+        "delta_d003cc_gy": [],
+        "delta_ptv_d95_pct": [],
+    }
+    for b in range(bsz):
+        body_b = body[b, 0]
+        p_b = pred_gy[b, 0]
+        r_b = ref_gy[b, 0]
+
+        # Voxel volume in cc (fixed GDP-HMM default: 2.0 x 2.5 x 2.5 mm = 0.0125 cc)
+        if torch.is_tensor(spacing_tensor):
+            sp = spacing_tensor[b].detach().float().cpu().tolist()
+            vol_cc = max(float(sp[0] * sp[1] * sp[2]) / 1000.0, 1e-6)
+        else:
+            vol_cc = (2.0 * 2.5 * 2.5) / 1000.0
+
+        # Global hotspot D0.03cc inside body (signed pred - ref, Gy)
+        if body_b.any():
+            pb_body = p_b[body_b]
+            rb_body = r_b[body_b]
+            k_hot = min(int(pb_body.numel()), max(1, int(math.ceil(0.03 / vol_cc))))
+            d003_p = float(torch.topk(pb_body, k_hot).values[-1].item())
+            d003_r = float(torch.topk(rb_body, k_hot).values[-1].item())
+            out["delta_d003cc_gy"].append(d003_p - d003_r)
+        else:
+            out["delta_d003cc_gy"].append(float("nan"))
+
+        # High-dose PTV mask (scripts/build_cache.py encodes ascending Rx -> highest Rx == max(ptv_lvl))
+        rx_high = 0.0
+        if torch.is_tensor(rx_tensor):
+            rx_high = float(rx_tensor[b, 0].item()) if rx_tensor.ndim >= 2 else float(rx_tensor[b].item())
+
+        ptv_mask = None
+        if torch.is_tensor(ptv_lvl):
+            lv = ptv_lvl[b]
+            max_lv = int(lv.max().item())
+            if max_lv > 0:
+                ptv_mask = (lv == max_lv) & body_b
+        if ptv_mask is None and torch.is_tensor(data_tensor) and data_tensor.shape[1] >= 2:
+            ch_ptv = data_tensor[b, 1].float()
+            mx = float(ch_ptv.max().item())
+            if mx > 1e-4:
+                ptv_mask = (ch_ptv >= 0.99 * mx) & body_b
+                if rx_high <= 1.0:
+                    rx_high = mx * div * ptv_scale
+
+        if rx_high <= 1.0 and ptv_mask is not None and ptv_mask.any():
+            # Fallback if prescrbed_dose absent in synthetic tests: use reference PTV D97%
+            r_ptv_tmp = r_b[ptv_mask].detach().cpu().numpy().astype(np.float64, copy=False)
+            rx_high = float(np.quantile(r_ptv_tmp, 0.03))
+
+        v_ptv = int(ptv_mask.sum().item()) if ptv_mask is not None else 0
+        if v_ptv < 2 or rx_high <= 1.0 or not body_b.any():
+            out["delta_hi"].append(float("nan"))
+            out["delta_ci100"].append(float("nan"))
+            out["delta_ci50"].append(float("nan"))
+            out["delta_ptv_d95_pct"].append(float("nan"))
+            continue
+
+        p_ptv = p_b[ptv_mask].detach().cpu().numpy().astype(np.float64, copy=False)
+        r_ptv = r_b[ptv_mask].detach().cpu().numpy().astype(np.float64, copy=False)
+
+        # ICRU-83 Homogeneity Index: HI = (D2% - D98%) / D50%  (Dx% = (100 - x)-th percentile)
+        p_d98, p_d95, p_d50, p_d2 = np.quantile(p_ptv, [0.02, 0.05, 0.50, 0.98])
+        r_d98, r_d95, r_d50, r_d2 = np.quantile(r_ptv, [0.02, 0.05, 0.50, 0.98])
+        hi_p = float((p_d2 - p_d98) / max(p_d50, 1e-6))
+        hi_r = float((r_d2 - r_d98) / max(r_d50, 1e-6))
+        out["delta_hi"].append(hi_p - hi_r)
+        out["delta_ptv_d95_pct"].append(float((p_d95 - r_d95) / rx_high * 100.0))
+
+        # RTOG Conformity Indices: CI100% = V_body(D >= Rx) / V_PTV_high, CI50% (R50%) = V_body(D >= 0.5*Rx) / V_PTV_high
+        ci100_p = float(((p_b >= rx_high) & body_b).sum().item()) / float(v_ptv)
+        ci100_r = float(((r_b >= rx_high) & body_b).sum().item()) / float(v_ptv)
+        ci50_p = float(((p_b >= 0.5 * rx_high) & body_b).sum().item()) / float(v_ptv)
+        ci50_r = float(((r_b >= 0.5 * rx_high) & body_b).sum().item()) / float(v_ptv)
+        out["delta_ci100"].append(ci100_p - ci100_r)
+        out["delta_ci50"].append(ci50_p - ci50_r)
+
+    bundle = {k: torch.tensor(v, dtype=torch.float32) for k, v in out.items()}
+    if isinstance(batch, dict):
+        batch["_clinical_cache"] = bundle
+    return bundle
+
+
+@METRICS.register("delta_hi")
+def delta_hi(pred, batch, cfg):
+    """Signed Homogeneity Index difference (HI_pred - HI_ref) on highest-Rx PTV, HI = (D2% - D98%) / D50%."""
+    return _compute_clinical_bundle(pred, batch, cfg)["delta_hi"]
+
+
+@METRICS.register("delta_ci100")
+def delta_ci100(pred, batch, cfg):
+    """Signed 100% Prescription Conformity Index difference (CI100_pred - CI100_ref), CI100 = V_body(D>=Rx) / V_PTV_high."""
+    return _compute_clinical_bundle(pred, batch, cfg)["delta_ci100"]
+
+
+@METRICS.register("delta_ci50")
+def delta_ci50(pred, batch, cfg):
+    """Signed 50% Isodose Spillage / R50% difference (CI50_pred - CI50_ref), CI50 = V_body(D>=0.5*Rx) / V_PTV_high."""
+    return _compute_clinical_bundle(pred, batch, cfg)["delta_ci50"]
+
+
+@METRICS.register("delta_d003cc_gy")
+def delta_d003cc_gy(pred, batch, cfg):
+    """Signed global hotspot D0.03cc difference inside body (pred - ref, Gy)."""
+    return _compute_clinical_bundle(pred, batch, cfg)["delta_d003cc_gy"]
+
+
+@METRICS.register("delta_ptv_d95_pct")
+def delta_ptv_d95_pct(pred, batch, cfg):
+    """Signed highest-Rx PTV D95% target-coverage difference ((D95_pred - D95_ref) / Rx * 100%)."""
+    return _compute_clinical_bundle(pred, batch, cfg)["delta_ptv_d95_pct"]

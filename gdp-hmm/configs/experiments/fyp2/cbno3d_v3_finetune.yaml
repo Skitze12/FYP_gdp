@@ -1,0 +1,71 @@
+# CBNO-3D v3 Warm-Start Fine-Tune ("Beat-UCLA" High-ROI Single Run, 12 Epochs):
+# Warm-starts directly from your converged Ep-30 cbno3d_v2 best.pt via `train.init_from`, combining:
+#   1. UCLA's squared edge-weighted + smooth 3D gradient loss (`ucla_edge_grad`, k_edge=50, clamp=6.0)
+#   2. GPU 30-class One-Hot OAR channels (`data.oar_mode: onehot` -> 39 ch; loads ~98% of Ep-30 v2 weights,
+#      re-inits only the first stem conv; pass `--opts data.oar_mode=ordinal` for 100% 10-ch transfer!)
+#   3. CBNO-3D v3 modules: P2+E7 Structure-Graph PhasorAttn (zero-init) + P4 bounded PML + P3 SemicircleHead + E6 3D-SE
+#
+# Launch on Colab A100 (~9h total for 12 epochs, bs=2, bf16):
+#   python train.py configs/experiments/fyp2/cbno3d_v3_finetune.yaml --exp-name fyp2_cbno3d_v3_ft_s0 \
+#     --opts output_root=/content/runs data.cache_dir=/content/c128x128x208 \
+#            train.init_from=/content/runs/fyp2_cbno3d_v2_s0/best.pt
+#
+# Evaluate after fine-tuning with Flip TTA + full Medical Physics clinical metrics:
+#   python test.py --run /content/runs/fyp2_cbno3d_v3_ft_s0 --ckpt best --split valid --tta flip_hw --clinical
+_base_: [cbno3d_v2_128_kaggle_t4.yaml, ../../models/cbno3d_v3.yaml]
+
+data:
+  oar_mode: onehot
+  n_oar_classes: 30
+  num_workers: 4
+
+model:
+  params:
+    use_semicircle_unc: true
+    unc_gamma: 5.0
+    unc_hidden: 16
+    detach_unc_backbone: false
+    use_physical_spacing: false      # GDP-HMM cache has fixed 2.0x2.5x2.5 mm spacing (zero grid_sample overhead!)
+    boundary_mode: pml               # P4: eliminates 3D FFT periodic wrap-around dose leakage
+    boundary_pad: 4
+    mid_boundary_mode: periodic
+    phasor_mode: structure_graph     # P2+E7: zero-init OAR-to-OAR Hermitian phasor interference
+    phasor_dim: 32
+    use_mobius_res: false
+    use_se_potential: true           # E6: zero-init 3D-SE potential channel recalibration
+    checkpoint_mode: none            # A100 40GB (~22 GB VRAM at bs=2); pass `fine` on 16GB T4
+
+train:
+  init_from: null                    # Pass --opts train.init_from=/path/to/fyp2_cbno3d_v2_s0/best.pt
+  epochs: 12
+  max_epochs_this_run: 12
+  batch_size: 2
+  accum_steps: 1
+  lr: 1.5e-4                         # Gentle warm-start LR to refine edges + train stem & zero-init v3 modules
+  weight_decay: 1.0e-4
+  ema_decay: 0.995
+  scheduler:
+    name: cosine
+    warmup_epochs: 1
+    min_lr: 2.0e-6
+  amp: bf16
+  grad_clip: 1.0
+
+val:
+  every: 1
+  batch_size: 1
+  tta: none                          # Keep validation fast during training; run test.py --tta flip_hw after!
+  metric: dose_score_official
+  mode: min
+  metrics: [dose_score_official, dose_score, delta_hi, delta_ci100, delta_ci50, delta_d003cc_gy, unc_auroc, unc_spearman]
+  mask_export_body: true
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: ucla_edge_grad, weight: 1.0, params: {k_edge: 50, lambda_edge: 0.1, lambda_smooth: 0.05, clamp_max: 6.0}}
+  - {name: complex_fft, weight: 0.15, params: {log_mag_weight: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}
+  - {name: semicircle_uncertainty, weight: 0.05, key: unc_psi, params: {gamma: 5.0, mask_mode: body_weighted, high_weight: 2.0}}

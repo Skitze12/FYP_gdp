@@ -336,6 +336,7 @@ def test_all_ofat_modes_ddp_grads_and_configs():
         "v3_p2_voxel.yaml",
         "v3_p1_mobius.yaml",
         "cbno3d_v3_full.yaml",
+        "cbno3d_v3_finetune.yaml",
     ]
     for yname in ofat_yamls:
         cfg = load_config(str(yaml_dir / yname))
@@ -395,6 +396,197 @@ def test_full_crop_shape_128x128x208():
     print("[PASS] Full 128x128x208 crop forward shape & finiteness verified with ALL crossovers active!")
 
 
+def test_ucla_edge_grad_parity_and_overflow_safety():
+    from src.losses.official_and_spectral import UCLAEdgeGradientLoss
+    from src.losses.top1_losses import DualGradient
+
+    torch.manual_seed(31)
+    pred = (torch.rand(2, 1, 12, 12, 14) * 7.0).requires_grad_(True)
+    target = torch.rand(2, 1, 12, 12, 14) * 7.0
+    body = torch.ones_like(target)
+    batch = {"body": body}
+
+    ref_fn = DualGradient(gamma_edge=25, gamma_flat=0, lambda_edge=0.1, lambda_flat=0.05, clamp_max=6.0)
+    new_fn = UCLAEdgeGradientLoss(k_edge=25, lambda_edge=0.1, lambda_smooth=0.05, clamp_max=6.0, mask_body=False)
+    v_ref = ref_fn(pred, target, batch)
+    v_new = new_fn(pred, target, batch)
+    assert abs(float((v_ref - v_new).detach().item())) < 1e-5, f"UCLAEdgeGradientLoss mismatch vs DualGradient: {v_ref} vs {v_new}"
+
+    # Zero loss when pred == target
+    z_loss = new_fn(target, target, batch)
+    assert float(z_loss) == 0.0, f"Expected 0.0 on identical tensors, got {z_loss}"
+
+    # Extreme gradient cliffs + k=100 & k=200 (naive pow overflows fp32 to inf!)
+    cliff_t = torch.zeros(1, 1, 10, 10, 10)
+    cliff_t[:, :, 5:, :, :] = 30.0  # |grad| = 15.0 -> 15^100 overflows fp32!
+    cliff_p = (cliff_t + 0.5 * torch.randn_like(cliff_t)).requires_grad_(True)
+    for k in (50, 100, 200):
+        fn_k = UCLAEdgeGradientLoss(k_edge=k, lambda_edge=0.1, lambda_smooth=0.05, clamp_max=6.0)
+        if cliff_p.grad is not None:
+            cliff_p.grad.zero_()
+        lk = fn_k(cliff_p, cliff_t, {"body": torch.ones_like(cliff_t)})
+        assert torch.isfinite(lk), f"Non-finite loss at k={k}: {lk}"
+        lk.backward()
+        assert torch.isfinite(cliff_p.grad).all(), f"Non-finite grad at k={k}"
+    print(f"[PASS] UCLAEdgeGradientLoss exact parity (<1e-5) + overflow-proof finite grads up to k=200!")
+
+
+def test_flip_tta_equivariance_and_onehot_v3():
+    from src.engine.evaluator import evaluate
+    from src.models import build_model
+
+    torch.manual_seed(41)
+    cfg = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune.yaml"))
+    cfg.model.params.c_global = 16
+    cfg.model.params.c_mid = 8
+    cfg.model.params.c_fine = 4
+    cfg.model.params.n_global_layers = 1
+    cfg.model.params.n_mid_layers = 1
+    cfg.model.params.n_fine_steps = 1
+    cfg.model.params.phasor_dim = 8
+    cfg.model.params.boundary_pad = 2
+
+    # 1. Exact equivariance check on an axial-symmetric mock model
+    class _EquivMock(torch.nn.Module):
+        def forward(self, b):
+            p = (b["data"][:, 1:2] * 0.8 + b["data"][:, 5:6] * 0.2) * b["body"]
+            psi = torch.cat([torch.tanh(p * 0.1), torch.sqrt((1.0 - torch.tanh(p * 0.1).square()).clamp_min(1e-4))], dim=1)
+            return {"pred": p, "unc_psi": psi, "unc_map": (1.0 - (psi[:, 0:1].square() + psi[:, 1:2].square())).clamp(0, 1)}
+
+    batch = _tiny_batch(bs=1, shape=(16, 16, 20), spacing=(2.0, 2.5, 2.5))
+    batch["id"] = ["case_0"]
+    batch["prescrbed_dose"] = torch.tensor([[70.0, 60.0, 54.0]])
+    loader = [batch]
+    mock = _EquivMock()
+    r0 = evaluate(mock, loader, cfg, torch.device("cpu"), ["dose_score_official", "unc_mean_m5"], tta="none")
+    for mode in ("flip_w", "flip_h", "flip_hw2", "flip_hw"):
+        rm = evaluate(mock, loader, cfg, torch.device("cpu"), ["dose_score_official", "unc_mean_m5"], tta=mode)
+        assert abs(rm["mean"]["dose_score_official"] - r0["mean"]["dose_score_official"]) < 1e-5, f"TTA {mode} broke equivariance!"
+        assert abs(rm["mean"]["unc_mean_m5"] - r0["mean"]["unc_mean_m5"]) < 1e-5, f"TTA {mode} broke unc equivariance!"
+
+    # 2. Real CBNO-3D v3 + OneHotOAR (39 ch) + StructureGraph + PML + SemicircleHead under 4-view flip_hw TTA
+    m = build_model(cfg, in_channels=10).eval()
+    res = evaluate(
+        m,
+        loader,
+        cfg,
+        torch.device("cpu"),
+        ["dose_score_official", "dose_score", "unc_auroc", "delta_hi", "delta_ci100", "delta_ci50", "delta_d003cc_gy"],
+        tta="flip_hw",
+    )
+    for k, v in res["mean"].items():
+        assert torch.isfinite(torch.tensor(v)), f"Non-finite TTA eval metric {k}: {v}"
+    print(f"[PASS] Flip TTA exact equivariance + OneHotOAR CBNO-3D v3 4-view flip_hw eval verified!")
+
+
+def test_clinical_dvh_metrics_and_wilcoxon_fdr():
+    import numpy as np
+    import pandas as pd
+    from src.metrics import METRICS
+    from scripts.compare_runs_stats import benjamini_hochberg, compare_paired, summarize_single, wilcoxon_signed_rank_pvalue
+
+    # Synthetic phantom: body=(10x10x10), PTV_High=(4x4x4) with Rx=70 Gy (7.0 net units), background in body=30 Gy (3.0)
+    shape = (10, 10, 10)
+    body = torch.ones((1, 1, *shape), dtype=torch.float32)
+    ptv_lvl = torch.zeros((1, *shape), dtype=torch.uint8)
+    ptv_lvl[:, 3:7, 3:7, 3:7] = 2  # highest Rx level (ascending code)
+    ptv_lvl[:, 2:8, 2:8, 2:3] = 1  # lower Rx level
+    label = torch.full((1, 1, *shape), 3.0, dtype=torch.float32)  # 30 Gy
+    # Inside PTV_High: linear ramp 68..74 Gy (6.8..7.4) so D2, D50, D95, D98 are well-defined
+    ramp = torch.linspace(6.8, 7.4, 64).view(1, 1, 4, 4, 4)
+    label[:, :, 3:7, 3:7, 3:7] = ramp
+    data = torch.zeros((1, 10, *shape), dtype=torch.float32)
+    data[:, 1:2] = (ptv_lvl == 2).float().unsqueeze(1) * 7.0
+    cfg = Config({"data": {"dose_div_factor": 10.0, "ptv_channel_scale": 1.0}, "val": {"dose_score": {}}})
+    base_batch = {
+        "data": data, "label": label, "body": body, "ptv_lvl": ptv_lvl,
+        "prescrbed_dose": torch.tensor([[70.0, 54.0, 0.0]]),
+        "spacing": torch.tensor([[2.0, 2.5, 2.5]]),
+    }
+
+    # Exact 0.0 when pred == label
+    b0 = dict(base_batch)
+    for mname in ("delta_hi", "delta_ci100", "delta_ci50", "delta_d003cc_gy", "delta_ptv_d95_pct"):
+        val = float(METRICS.get(mname)(label, b0, cfg)[0])
+        assert abs(val) < 1e-6, f"Expected 0.0 for {mname} when pred==label, got {val}"
+
+    # Uniform +2.0 Gy shift inside body -> D0.03cc shifts +2.0 Gy, PTV D95 shifts +2/70*100%, CI100 & CI50 increase!
+    b1 = dict(base_batch)
+    pred_shift = label + 0.2  # +2.0 Gy
+    d003 = float(METRICS.get("delta_d003cc_gy")(pred_shift, b1, cfg)[0])
+    d95p = float(METRICS.get("delta_ptv_d95_pct")(pred_shift, b1, cfg)[0])
+    dci100 = float(METRICS.get("delta_ci100")(pred_shift, b1, cfg)[0])
+    assert abs(d003 - 2.0) < 1e-4, f"Expected delta_d003cc_gy == +2.0, got {d003}"
+    assert abs(d95p - (2.0 / 70.0 * 100.0)) < 1e-3, f"Expected delta_ptv_d95_pct == +2.857%, got {d95p}"
+    assert dci100 > 0.0, f"Expected positive delta_ci100 after +2 Gy boost, got {dci100}"
+
+    # Paired Wilcoxon + BH-FDR check
+    rng = np.random.default_rng(7)
+    n = 40
+    ids = [f"han_{i:03d}" if i < 25 else f"lung_{i:03d}" for i in range(n)]
+    ref_mae = rng.normal(2.50, 0.30, size=n)
+    good_mae = ref_mae - 0.35 + rng.normal(0.0, 0.05, size=n)
+    null_mae = ref_mae + rng.normal(0.0, 0.05, size=n)
+    df_ref = pd.DataFrame({"id": ids, "site_name": ["HaN"] * 25 + ["Lung"] * 15, "dose_score_official": ref_mae, "delta_hi": rng.normal(0.0, 0.01, n)})
+    df_good = pd.DataFrame({"id": ids, "site_name": ["HaN"] * 25 + ["Lung"] * 15, "dose_score_official": good_mae, "delta_hi": rng.normal(0.0, 0.01, n)})
+    df_null = pd.DataFrame({"id": ids, "site_name": ["HaN"] * 25 + ["Lung"] * 15, "dose_score_official": null_mae, "delta_hi": rng.normal(0.0, 0.01, n)})
+    paired = compare_paired(df_ref, [df_good, df_null], ["good", "null"], ["dose_score_official"])
+    assert paired[0]["q_fdr"] < 1e-4 and paired[0]["sig_q05"] is True
+    assert paired[1]["q_fdr"] > 0.05
+    s = summarize_single(df_good, ["dose_score_official", "delta_hi"])
+    assert "HaN" in s["by_site"] and "Lung" in s["by_site"] and "q_zero" in s["overall"]["delta_hi"]
+    assert wilcoxon_signed_rank_pvalue(np.zeros(10)) == 1.0
+    assert benjamini_hochberg([0.001, 0.04, 0.5])[0] < 0.005
+    print(f"[PASS] Clinical DVH metrics (D0.03cc={d003:+.2f} Gy, D95={d95p:+.2f}%, CI100={dci100:+.3f}) + Wilcoxon BH-FDR verified!")
+
+
+def test_finetune_config_and_v2_to_v3_onehot_warmstart():
+    from src.losses import build_loss
+    from src.models import build_model
+    from src.models.cbno3d_v2 import CBNO3Dv2
+
+    torch.manual_seed(53)
+    cfg = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune.yaml"))
+    cfg.model.params.c_global = 16
+    cfg.model.params.c_mid = 8
+    cfg.model.params.c_fine = 4
+    cfg.model.params.n_global_layers = 2
+    cfg.model.params.n_mid_layers = 1
+    cfg.model.params.n_fine_steps = 1
+    cfg.model.params.phasor_dim = 8
+    cfg.model.params.boundary_pad = 2
+
+    # Build a 10-ch v2 source model and warm-start a 39-ch OneHotOAR v3 target model (shape-filtered strict=False)
+    v2_src = CBNO3Dv2(
+        in_channels=10, c_global=16, c_mid=8, c_fine=4,
+        n_global_layers=2, n_mid_layers=1, n_fine_steps=1, groups_global=2, groups_mid=1, groups_fine=1,
+    )
+    v3_wrapped = build_model(cfg, in_channels=10)
+    v3_inner = v3_wrapped.net.net  # ModelWithHead -> OneHotOAR -> CBNO3Dv3
+
+    src_sd = v2_src.state_dict()
+    tgt_sd = v3_inner.state_dict()
+    filtered = {k: v for k, v in src_sd.items() if k in tgt_sd and tgt_sd[k].shape == v.shape}
+    ratio = len(filtered) / float(len(src_sd))
+    assert ratio > 0.90, f"Expected >90% v2->v3(onehot) tensor reuse, got {len(filtered)}/{len(src_sd)} ({ratio:.1%})"
+    v3_inner.load_state_dict(filtered, strict=False)
+
+    # Full forward + composite loss (including ucla_edge_grad + semicircle_uncertainty) + backward
+    loss_fn = build_loss(cfg)
+    batch = _tiny_batch(bs=1, shape=(16, 16, 20), spacing=(2.0, 2.5, 2.5))
+    v3_wrapped.train()
+    out = v3_wrapped(batch)
+    total, parts = loss_fn(out, batch)
+    assert torch.isfinite(total), f"Non-finite finetune composite loss: {total} ({parts})"
+    assert "ucla_edge_grad" in parts and "semicircle_uncertainty@unc_psi" in parts, f"Unexpected loss parts: {list(parts)}"
+    total.backward()
+    missing = [k for k, p in v3_wrapped.named_parameters() if p.requires_grad and p.grad is None]
+    nonfin = [k for k, p in v3_wrapped.named_parameters() if p.requires_grad and not torch.isfinite(p.grad).all()]
+    assert not missing, f"Unused params in cbno3d_v3_finetune: {missing}"
+    assert not nonfin, f"Non-finite grads in cbno3d_v3_finetune: {nonfin}"
+    print(f"[PASS] cbno3d_v3_finetune.yaml verified: {len(filtered)}/{len(src_sd)} ({ratio:.1%}) v2 weights warm-started + 100% finite grads!")
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -403,4 +595,8 @@ if __name__ == "__main__":
     test_p2_structure_graph_and_p1_mobius_and_mod4()
     test_all_ofat_modes_ddp_grads_and_configs()
     test_full_crop_shape_128x128x208()
-    print("\nALL 7 CBNO-3D v3 THEOREM & REGRESSION TESTS PASSED!")
+    test_ucla_edge_grad_parity_and_overflow_safety()
+    test_flip_tta_equivariance_and_onehot_v3()
+    test_clinical_dvh_metrics_and_wilcoxon_fdr()
+    test_finetune_config_and_v2_to_v3_onehot_warmstart()
+    print("\nALL 11 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL & WARMSTART TESTS PASSED!")

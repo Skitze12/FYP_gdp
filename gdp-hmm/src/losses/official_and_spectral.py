@@ -296,3 +296,100 @@ class SemicircleUncertaintyLoss(nn.Module):
             num = (sq_err * w).flatten(1).sum(1)
             den = w.flatten(1).sum(1).clamp_min(1.0)
             return (num / den).mean()
+
+
+def _central_diff_fast(x: torch.Tensor, dim: int) -> torch.Tensor:
+    """Exact replicate-padded 3D central finite difference along spatial dim (2=D, 3=H, 4=W) without full-volume pad copy."""
+    n = x.size(dim)
+    if n <= 1:
+        return torch.zeros_like(x)
+    if dim == 2:
+        first = x[:, :, 1:2, :, :] - x[:, :, 0:1, :, :]
+        mid = x[:, :, 2:, :, :] - x[:, :, :-2, :, :]
+        last = x[:, :, -1:, :, :] - x[:, :, -2:-1, :, :]
+    elif dim == 3:
+        first = x[:, :, :, 1:2, :] - x[:, :, :, 0:1, :]
+        mid = x[:, :, :, 2:, :] - x[:, :, :, :-2, :]
+        last = x[:, :, :, -1:, :] - x[:, :, :, -2:-1, :]
+    elif dim == 4:
+        first = x[:, :, :, :, 1:2] - x[:, :, :, :, 0:1]
+        mid = x[:, :, :, :, 2:] - x[:, :, :, :, :-2]
+        last = x[:, :, :, :, -1:] - x[:, :, :, :, -2:-1]
+    else:
+        raise ValueError(f"dim must be 2, 3, or 4, got {dim}")
+    if n == 2:
+        return torch.cat((first, last), dim=dim) * 0.5
+    return torch.cat((first, mid, last), dim=dim) * 0.5
+
+
+@LOSSES.register("ucla_edge_grad")
+class UCLAEdgeGradientLoss(nn.Module):
+    """Squared edge-weighted + smooth 3D central-difference gradient loss (Abdulkadir et al., Med Phys 2026, Eq. 7-11).
+
+        L_grad = lambda_edge * L_{k_edge} + lambda_smooth * L_0
+        L_k    = mean_x( ||grad(d_pred) - grad(d_ref)||_2^2 * min(||grad(d_ref)||_2^k, clamp_max) )
+
+    Improvements over naive implementations:
+      - Runs strictly in fp32 outside AMP autocast (no fp16/bf16 underflow or inf gradients).
+      - Clamps ||grad(d_ref)||_2 BEFORE exponentiation at clamp_max^(1/k) so k=50/100/200 never overflows fp32.
+      - Accumulates squared diffs axis-by-axis (no 3x full-volume stack, saving 2/3 of gradient-loss peak VRAM).
+    """
+
+    def __init__(
+        self,
+        k_edge=50,
+        lambda_edge=0.1,
+        lambda_smooth=0.05,
+        clamp_max=6.0,
+        mask_body=False,
+        eps=1e-6,
+        **_unused,
+    ):
+        super().__init__()
+        self.k_edge = float(k_edge)
+        self.lambda_edge = float(lambda_edge)
+        self.lambda_smooth = float(lambda_smooth)
+        self.clamp_max = float(clamp_max)
+        self.mask_body = bool(mask_body)
+        self.eps = float(eps)
+
+    def forward(self, pred, target, batch=None):
+        with torch.autocast(device_type=pred.device.type, enabled=False):
+            p = pred.float()
+            t = target.float()
+            if p.shape[-3:] != t.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, p.shape[-3:])
+
+            diff2 = None
+            gt_norm2 = None
+            for dim in (2, 3, 4):
+                dp = _central_diff_fast(p, dim)
+                dt = _central_diff_fast(t, dim)
+                d2 = (dp - dt).square()
+                g2 = dt.square()
+                diff2 = d2 if diff2 is None else (diff2 + d2)
+                gt_norm2 = g2 if gt_norm2 is None else (gt_norm2 + g2)
+
+            weight = diff2.new_full(diff2.shape, self.lambda_smooth)
+            if self.lambda_edge > 0.0:
+                if self.k_edge <= 0.0:
+                    w_edge = min(1.0, self.clamp_max)
+                    weight = weight + self.lambda_edge * w_edge
+                else:
+                    g_norm = torch.sqrt(gt_norm2 + self.eps * self.eps)
+                    # Overflow-proof exact clamp: min(g^k, C) == (min(g, C^(1/k)))^k for g >= 0, C > 0
+                    max_base = self.clamp_max ** (1.0 / self.k_edge)
+                    w_edge = g_norm.clamp_max(max_base).pow(self.k_edge)
+                    weight = weight + self.lambda_edge * w_edge
+
+            loss_map = diff2 * weight
+            if self.mask_body and isinstance(batch, dict) and "body" in batch:
+                body_raw = batch["body"]
+                if body_raw.shape[-3:] != p.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(body_raw.float(), p.shape[-3:]) > 0.5).float()
+                else:
+                    body = (body_raw > 0.5).float()
+                num = (loss_map * body).flatten(1).sum(1)
+                den = body.flatten(1).sum(1).clamp_min(1.0)
+                return (num / den).mean()
+            return loss_map.mean()

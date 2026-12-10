@@ -45,6 +45,12 @@ def main():
     ap.add_argument("--save-preds", action="store_true")
     ap.add_argument("--limit", type=int, default=None, help="only the first N batches")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--tta", default=None, help="axial flip TTA mode: none | flip_w | flip_h | flip_hw2 | flip_hw")
+    ap.add_argument(
+        "--clinical",
+        action="store_true",
+        help="append Medical Physics clinical plan-quality metrics (delta_hi, delta_ci100, delta_ci50, delta_d003cc_gy, delta_ptv_d95_pct)",
+    )
     args = ap.parse_args()
 
     if args.run:
@@ -68,15 +74,30 @@ def main():
         ck_name = os.path.splitext(os.path.basename(path))[0]
         print(f"loaded {path}")
 
-    out_dir = args.out or os.path.join(run_dir, f"eval_{args.split}_{ck_name}")
+    tta_mode = args.tta if args.tta is not None else (cfg.get("val", {}) or {}).get("tta", "none")
+    suffix = f"_{tta_mode}" if str(tta_mode).lower() not in ("none", "false", "") else ""
+    out_dir = args.out or os.path.join(run_dir, f"eval_{args.split}_{ck_name}{suffix}")
     os.makedirs(out_dir, exist_ok=True)
     metrics = list(cfg.val.get("metrics", [cfg.val.get("metric", "dose_score")]))
-    res = evaluate(model, loader, cfg, device, metrics, amp=cfg.train.get("amp", "none"),
-                   limit_batches=args.limit, save_dir=os.path.join(out_dir, "preds") if args.save_preds else None)
+    if args.clinical:
+        for m in ("delta_hi", "delta_ci100", "delta_ci50", "delta_d003cc_gy", "delta_ptv_d95_pct"):
+            if m not in metrics:
+                metrics.append(m)
+    res = evaluate(
+        model,
+        loader,
+        cfg,
+        device,
+        metrics,
+        amp=cfg.train.get("amp", "none"),
+        limit_batches=args.limit,
+        save_dir=os.path.join(out_dir, "preds") if args.save_preds else None,
+        tta=tta_mode,
+    )
 
     pd.DataFrame(res["cases"]).to_csv(os.path.join(out_dir, "metrics.csv"), index=False)
     summary = {"model": cfg.model.name, "run": run_dir, "ckpt": ck_name, "split": args.split,
-               "n_cases": len(res["cases"]), **res["mean"]}
+               "tta": str(tta_mode), "n_cases": len(res["cases"]), **res["mean"]}
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
