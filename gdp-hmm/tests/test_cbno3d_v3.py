@@ -338,6 +338,7 @@ def test_all_ofat_modes_ddp_grads_and_configs():
         "cbno3d_v3_full.yaml",
         "cbno3d_v3_finetune.yaml",
         "cbno3d_v3_finetune_cpml.yaml",
+        "cbno3d_v3_finetune_cpml_phys.yaml",
     ]
     for yname in ofat_yamls:
         cfg = load_config(str(yaml_dir / yname))
@@ -766,6 +767,132 @@ def test_onehot_channel_alignment_and_exact_stem_morphism():
     print(f"[PASS] OneHotOAR channels (anat=34, body=32, beam=34) + EXACT Step-0 v2->v3(39ch) stem morphism (max_err={max_err:.2e})!")
 
 
+def test_physics_ray_prior_6mv_and_exact_morphism():
+    """Verify 6 MV analytical physics (entrance>exit, bone>lung WEPL, peripheral Compton scatter),
+    exact D_24 flip_hw equivariance, exact Step-0 10ch->43ch morphism, and 100%-finite-grad training."""
+    import tempfile
+    from src.engine.trainer import Trainer
+    from src.losses import build_loss
+    from src.models import build_model
+    from src.models.cbno3d_v2 import CBNO3Dv2
+    from src.models.head import ModelWithHead
+    from src.models.physics_prior import PhysicsRayPrior3D
+    from test import load_weights
+
+    torch.manual_seed(91)
+    prior = PhysicsRayPrior3D(torch.nn.Identity(), n_angles=24, ray_grid_size=48).eval()
+
+    # --- 1. Single 6 MV Beam from +X on human-scale 240 mm wide torso (spoke points right -> photons march +X to -X!) ---
+    D, H, W = 8, 48, 96
+    x = torch.zeros((1, 10, D, H, W), dtype=torch.float32)
+    x[:, 3, :, 6:42, 8:88] = 1.0           # 200 mm wide uniform water body (HU = 0 -> rho_e = 1.0)
+    x[:, 4] = -2.0                         # air (-1000 HU / 500) outside body
+    x[:, 4, :, 6:42, 8:88] = 0.0           # water (0 HU) inside body
+    x[:, 0, 2:6, 20:28, 44:52] = 7.0       # centered PTV (70 Gy = 7.0) at 100 mm depth
+    x[:, 1] = x[:, 0]
+    x[:, 6, 2:6, 23:25, 48:95] = 1.0       # single gantry spoke pointing toward +X (source on right!)
+
+    phys = prior.compute_physics_channels(x)  # (1, 4, D, H, W) = [rho_e, D_ray, D_scat, d_rad_mean]
+    rho_e, d_ray, d_scat, d_rad = phys[:, 0], phys[:, 1], phys[:, 2], phys[:, 3]
+    assert torch.isfinite(phys).all(), "Non-finite PhysicsRayPrior3D output!"
+
+    # Check true 6 MV physics: skin build-up (85..87) < peak entrance (68..76, ~35mm deep) > deep exit (14..22, ~175mm deep)!
+    skin_dose = float(d_ray[0, 4, 23:25, 85:88].mean())
+    ent_dose  = float(d_ray[0, 4, 23:25, 68:76].mean())
+    ext_dose  = float(d_ray[0, 4, 23:25, 14:22].mean())
+    ent_depth = float(d_rad[0, 4, 23:25, 68:76].mean())
+    ext_depth = float(d_rad[0, 4, 23:25, 14:22].mean())
+    assert ent_dose > skin_dose * 1.15, f"6 MV skin-sparing build-up failed! skin={skin_dose:.3f} vs peak_ent={ent_dose:.3f}"
+    assert ent_dose > ext_dose * 1.35, f"6 MV peak entrance must be hotter than deep exit! ent={ent_dose:.3f} vs ext={ext_dose:.3f}"
+    assert ent_depth < ext_depth * 0.35, f"6 MV entrance WEPL must be shallower than exit! ent={ent_depth:.3f} vs ext={ext_depth:.3f}"
+    # Peripheral off-axis Compton scatter strictly positive outside direct beam!
+    off_axis_scat = float(d_scat[0, 4, 10:15, 44:52].mean())
+    assert off_axis_scat > 1e-3, f"Compton scatter failed to reach peripheral off-axis tissue: {off_axis_scat}"
+
+    # --- 2. Lung (-800 HU, rho=0.20) vs Bone (+1000 HU, rho=1.70) upstream WEPL contrast ---
+    x_lung, x_bone = x.clone(), x.clone()
+    x_lung[:, 4, :, 18:30, 56:84] = -1.6   # -800 HU / 500 -> rho_e = 0.20 (70 mm lung slab upstream!)
+    x_bone[:, 4, :, 18:30, 56:84] = 2.0    # +1000 HU / 500 -> rho_e = 1.70 (70 mm bone slab upstream!)
+    rad_lung = float(prior.compute_physics_channels(x_lung)[0, 3, 4, 23:25, 44:52].mean())
+    rad_bone = float(prior.compute_physics_channels(x_bone)[0, 3, 4, 23:25, 44:52].mean())
+    assert rad_bone > rad_lung * 3.0, f"Bone WEPL must strongly exceed Lung WEPL! bone={rad_bone:.3f} vs lung={rad_lung:.3f}"
+
+    # --- 3. Exact D_24 Flip Equivariance (flip_h, flip_w, flip_hw) on non-square H!=W with asymmetric heterogeneity! ---
+    x_asym = x.clone()
+    x_asym[:, 4, :, 14:24, 52:74] = 1.6
+    x_asym[:, 6, 2:6, 6:24, 47:49] = 1.0   # add 2nd spoke along -Y!
+    p_ref = prior.compute_physics_channels(x_asym)
+    for dims in ((-2,), (-1,), (-2, -1)):
+        p_fl = torch.flip(prior.compute_physics_channels(torch.flip(x_asym, dims=dims)), dims=dims)
+        eq_err = float((p_fl - p_ref).abs().max().item())
+        assert eq_err < 1e-4, f"PhysicsRayPrior3D broke flip equivariance on dims={dims}: max_err={eq_err}"
+
+    # --- 4. Exact Step-0 10ch(v2) -> 43ch(OneHotOAR + PhysicsRayPrior3D v3) Morphism + Full Grad Check ---
+    b = _tiny_batch(bs=1, shape=(16, 16, 20))
+    oidx = b["oar_idx"]
+    b["data"][:, 2] = torch.where(oidx > 0, 1.0 + 4.0 * oidx.float() / 30.0, torch.zeros_like(oidx, dtype=torch.float32))
+    b["data"][:, 3] = b["body"][:, 0]
+    b["data"][:, 5] = torch.rand_like(b["body"][:, 0])
+    b["data"][:, 6, 6:10, 7:9, 10:18] = 1.0
+
+    v2_inner = CBNO3Dv2(
+        in_channels=10, c_global=16, c_mid=8, c_fine=4,
+        n_global_layers=2, n_mid_layers=1, n_fine_steps=1, groups_global=2, groups_mid=1, groups_fine=1,
+        checkpoint_mode="none",
+    )
+    v2_wrapped = ModelWithHead(v2_inner, act="linear", scale_out=1.0, mask_output=True).eval()
+    with torch.no_grad():
+        pred_v2 = v2_wrapped(b)["pred"]
+
+    cfg = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune_cpml_phys.yaml"))
+    cfg.model.params.c_global = 16
+    cfg.model.params.c_mid = 8
+    cfg.model.params.c_fine = 4
+    cfg.model.params.n_global_layers = 2
+    cfg.model.params.n_mid_layers = 1
+    cfg.model.params.n_fine_steps = 1
+    cfg.model.params.phasor_dim = 8
+    cfg.model.params.boundary_mode = "periodic"  # isolate exact Step-0 10ch -> 43ch morphism parity!
+    v3_wrapped = build_model(cfg, in_channels=10).eval()
+    v3_inner = v3_wrapped.net.net.net  # ModelWithHead -> PhysicsRayPrior3D -> OneHotOAR -> CBNO3Dv3
+    assert v3_inner.primary_field.ray_channel == 40, f"Expected ray_channel=40, got {v3_inner.primary_field.ray_channel}"
+
+    with tempfile.TemporaryDirectory() as td:
+        v2_ckpt = os.path.join(td, "v2_best.pt")
+        torch.save({"model": v2_wrapped.state_dict()}, v2_ckpt)
+        dt = Trainer.__new__(Trainer)
+        dt.cfg = cfg
+        dt.raw_model = v3_wrapped
+        dt.is_main = False
+        dt._init_from_checkpoint(v2_ckpt)
+
+        with torch.no_grad():
+            pred_v3 = v3_wrapped(b)["pred"]
+        morph_err = float((pred_v3 - pred_v2).abs().max().item())
+        assert morph_err < 1e-4, f"10ch->43ch Physics+OneHot Step-0 morphism failed! max_err={morph_err}"
+
+        # Also verify test.py:load_weights handles 4-level wrapped checkpoint cleanly!
+        v3_ckpt = os.path.join(td, "v3_best.pt")
+        torch.save({"model": v3_wrapped.state_dict()}, v3_ckpt)
+        load_weights(v3_wrapped, torch.load(v3_ckpt, map_location="cpu", weights_only=False))
+
+    # Full forward + CPML composite loss + backward -> 100% finite grads including primary_field.a_ray!
+    loss_fn = build_loss(cfg)
+    v3_wrapped.train()
+    out = v3_wrapped(b)
+    total, _ = loss_fn(out, b)
+    total.backward()
+    assert v3_inner.primary_field.a_ray.grad is not None and torch.isfinite(v3_inner.primary_field.a_ray.grad).all()
+    missing = [k for k, p in v3_wrapped.named_parameters() if p.requires_grad and p.grad is None]
+    nonfin = [k for k, p in v3_wrapped.named_parameters() if p.requires_grad and not torch.isfinite(p.grad).all()]
+    assert not missing, f"Unused params in 43-ch Physics CPML model: {missing}"
+    assert not nonfin, f"Non-finite grads in 43-ch Physics CPML model: {nonfin}"
+    print(
+        f"[PASS] 6MV PhysicsRayPrior3D (ent={ent_dose:.2f}>ext={ext_dose:.2f}, bone={rad_bone:.2f}>lung={rad_lung:.2f}, "
+        f"D24 flip err<1e-4) + EXACT 10ch->43ch morphism (err={morph_err:.2e})!"
+    )
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -780,4 +907,5 @@ if __name__ == "__main__":
     test_finetune_config_and_v2_to_v3_onehot_warmstart()
     test_cpml_theorems_and_finetune_config()
     test_onehot_channel_alignment_and_exact_stem_morphism()
-    print("\nALL 13 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL, CPML & MORPHISM TESTS PASSED!")
+    test_physics_ray_prior_6mv_and_exact_morphism()
+    print("\nALL 14 CBNO-3D v3 THEOREM, PHYSICS, LOSS, TTA, CLINICAL, CPML & MORPHISM TESTS PASSED!")

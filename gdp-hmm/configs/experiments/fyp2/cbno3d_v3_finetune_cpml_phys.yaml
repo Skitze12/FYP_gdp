@@ -1,0 +1,15 @@
+# CBNO-3D v3 Physics-Informed Flagship Warm-Start:
+#   6 MV Analytical Ray-Tracing + Compton Scatter Prior (`data.physics_prior: true` -> 43 ch total, ZERO cache rebuild!)
+#   + 30-class OneHotOAR + P2/E7 Structure-Graph + P4 PML + P3 SemicircleHead + E6 3D-SE + Novel CPML Loss!
+#
+# Exact Step-0 zero-shock warm-start from Ep-30 cbno3d_v2 best.pt (all 3 input stems morphed with <1e-5 Step-0 parity!).
+# Launch on Colab L4 (~57 min/ep, ~15.4 GB VRAM) or A100 (~20 min/ep):
+#   python train.py configs/experiments/fyp2/cbno3d_v3_finetune_cpml_phys.yaml --exp-name fyp2_cbno3d_v3_phys_s0 \
+#     --opts output_root=/content/runs seed=0 data.cache_dir=/content/c128x128x208 \
+#            train.init_from=/content/runs/fyp2_cbno3d_v2_s0/best.pt \
+#            train.batch_size=1 train.accum_steps=2 model.params.checkpoint_mode=none \
+#            train.epochs=8 train.max_epochs_this_run=4
+_base_: [cbno3d_v3_finetune_cpml.yaml]
+
+data:
+  physics_prior: true                # On-the-fly GPU [rho_e, D_ray, D_scat, d_rad_mean] (~10 ms/step, 0 GB disk!)

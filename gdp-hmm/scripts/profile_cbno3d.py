@@ -28,6 +28,7 @@ from src.models.cbno3d import CBNO3D
 from src.models.cbno3d_v2 import CBNO3Dv2
 from src.models.cbno3d_v3 import CBNO3Dv3
 from src.models.head import OneHotOAR
+from src.models.physics_prior import PhysicsRayPrior3D
 from src.utils.torch_utils import count_params
 
 
@@ -69,6 +70,16 @@ V3_PRESETS = {
         "use_se_potential": True,
         "return_born_psi": True,
     },
+    "finetune_cpml_phys": {
+        "use_semicircle_unc": True,
+        "use_physical_spacing": False,
+        "boundary_mode": "pml",
+        "boundary_pad": 4,
+        "phasor_mode": "structure_graph",
+        "phasor_dim": 32,
+        "use_se_potential": True,
+        "return_born_psi": True,
+    },
 }
 
 
@@ -80,13 +91,16 @@ def sync():
 def _build(model_name: str, mode: str, args):
     if model_name == "cbno3d_v3":
         preset_kw = dict(V3_PRESETS[args.v3_preset])
-        use_onehot = args.v3_preset in ("finetune", "finetune_cpml")
+        use_onehot = args.v3_preset in ("finetune", "finetune_cpml", "finetune_cpml_phys")
+        use_phys = args.v3_preset == "finetune_cpml_phys"
         extra = 29 if use_onehot else 0
+        n_phys = 4 if use_phys else 0
         m = CBNO3Dv3(
-            in_channels=10 + extra,
+            in_channels=10 + extra + n_phys,
             anat_channels=5 + extra,
             body_channel=3 + extra,
             beam_channel=5 + extra,
+            ray_channel=(10 + extra + 1) if use_phys else None,
             c_global=args.c_global,
             c_mid=args.c_mid,
             c_fine=args.c_fine,
@@ -106,6 +120,8 @@ def _build(model_name: str, mode: str, args):
                 p.requires_grad_(name.startswith("unc_head."))
         if use_onehot:
             m = OneHotOAR(m, n_classes=30)
+        if use_phys:
+            m = PhysicsRayPrior3D(m)
         return m
     if model_name == "cbno3d_v2":
         return CBNO3Dv2(
@@ -177,7 +193,7 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
             out = m(batch)
         if model_name == "cbno3d_v3" and args.v3_preset == "p3_probe":
             loss = unc_loss(out["unc_psi"], tgt, batch)
-        elif model_name == "cbno3d_v3" and args.v3_preset == "finetune_cpml":
+        elif model_name == "cbno3d_v3" and args.v3_preset in ("finetune_cpml", "finetune_cpml_phys"):
             loss = (
                 m1_loss(out["pred"], tgt, batch)
                 + 0.05 * geud_loss(out["pred"], tgt, batch)

@@ -187,14 +187,17 @@ class Trainer:
 
         sd_variants = [sd]
         cur = sd
-        for _ in range(2):
+        for _ in range(4):
             nxt = _strip_net(cur)
             if nxt is not cur:
                 sd_variants.append(nxt)
                 cur = nxt
 
-        inner = getattr(self.raw_model, "net", None)
-        candidates = [m for m in (self.raw_model, inner, getattr(inner, "net", None)) if m is not None]
+        candidates = []
+        mod = self.raw_model
+        while mod is not None:
+            candidates.append(mod)
+            mod = getattr(mod, "net", None)
         best_target, best_sd, best_matched = self.raw_model, sd, -1
         for cand in candidates:
             csd = cand.state_dict()
@@ -206,30 +209,30 @@ class Trainer:
         csd = best_target.state_dict()
         filtered = {k: v for k, v in best_sd.items() if k in csd and csd[k].shape == v.shape}
 
-        # Exact function-preserving ordinal -> OneHotOAR input-stem morphism:
-        # maps ch 2 (ordinal OAR = 1 + 4*k/30 if norm_oar else k) -> 30 binary OAR channels so y_v3(x_39) == y_v2(x_10)!
+        # Exact function-preserving stem morphisms for ordinal -> OneHotOAR (+extra at ch 2) and/or PhysicsRayPrior3D (+n_phys at tail):
+        # preserves exact Step-0 output y_v3(x_new) == y_v2(x_10) with ZERO warm-start shock!
         morphed = 0
         data_cfg = self.cfg.get("data", {}) or {}
-        if str(data_cfg.get("oar_mode", "ordinal")).lower() == "onehot":
-            n_cls = int(data_cfg.get("n_oar_classes", 30))
-            norm_oar = bool(data_cfg.get("norm_oar", True))
-            extra = n_cls - 1
+        use_onehot = str(data_cfg.get("oar_mode", "ordinal")).lower() == "onehot"
+        n_cls = int(data_cfg.get("n_oar_classes", 30))
+        norm_oar = bool(data_cfg.get("norm_oar", True))
+        extra = (n_cls - 1) if use_onehot else 0
+        n_phys = 4 if bool(data_cfg.get("physics_prior", False)) else 0
+        if extra > 0 or n_phys > 0:
             for k, v in best_sd.items():
                 if k in filtered or k not in csd:
                     continue
                 tgt_t = csd[k]
-                if (
-                    v.ndim == 5
-                    and tgt_t.ndim == 5
-                    and v.shape[0] == tgt_t.shape[0]
-                    and v.shape[2:] == tgt_t.shape[2:]
-                    and (tgt_t.shape[1] - v.shape[1]) == extra
-                    and v.shape[1] >= 3
-                ):
+                if not (v.ndim == 5 and tgt_t.ndim == 5 and v.shape[0] == tgt_t.shape[0] and v.shape[2:] == tgt_t.shape[2:]):
+                    continue
+                delta = int(tgt_t.shape[1]) - int(v.shape[1])
+                if extra > 0 and delta in (extra, extra + n_phys) and v.shape[1] >= 3:
+                    # Expand ch 2 (ordinal OAR) -> n_cls binary OARs; optional tail n_phys channels stay exact 0.0!
                     w_new = torch.zeros_like(tgt_t, device=v.device, dtype=v.dtype)
                     w_new[:, :2] = v[:, :2]
                     if v.shape[1] > 3:
-                        w_new[:, 2 + n_cls :] = v[:, 3:]
+                        n_after = int(v.shape[1]) - 3
+                        w_new[:, 2 + n_cls : 2 + n_cls + n_after] = v[:, 3:]
                     alphas = torch.tensor(
                         [(1.0 + 4.0 * idx / 30.0) if norm_oar else float(idx) for idx in range(1, n_cls + 1)],
                         device=v.device,
@@ -238,10 +241,16 @@ class Trainer:
                     w_new[:, 2 : 2 + n_cls] = v[:, 2:3] * alphas
                     filtered[k] = w_new
                     morphed += 1
+                elif n_phys > 0 and delta == n_phys:
+                    # Tail-only physics append (e.g. source_enc.fine_im 5->9 or ordinal+phys 10->14): copy existing, zero-init tail!
+                    w_new = torch.zeros_like(tgt_t, device=v.device, dtype=v.dtype)
+                    w_new[:, : v.shape[1]] = v
+                    filtered[k] = w_new
+                    morphed += 1
 
         res = best_target.load_state_dict(filtered, strict=False)
         if self.is_main:
-            m_str = f", morphed_onehot_stems={morphed}" if morphed else ""
+            m_str = f", morphed_stems={morphed}" if morphed else ""
             self.log.info(
                 f"init_from={path}: loaded {len(filtered)}/{len(csd)} tensors{m_str} "
                 f"(missing={len(res.missing_keys)}, skipped_src={len(best_sd) - len(filtered)})"

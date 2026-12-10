@@ -20,18 +20,16 @@ from src.utils.config import load_config
 
 def load_weights(model, ck):
     """Accepts our checkpoints ({'model': ...}) and raw state_dicts such as the organizers' last_model.pth
-    (tries the full wrapper, then the wrapped network, then a network nested inside the wrapper)."""
+    (walks arbitrary wrapper nesting such as ModelWithHead -> PhysicsRayPrior3D -> OneHotOAR -> net)."""
     sd = ck["model"] if isinstance(ck, dict) and "model" in ck else ck
-    inner = getattr(model, "net", None)
-    for target in (model, inner, getattr(inner, "net", None)):
-        if target is None:
-            continue
+    cur = model
+    while cur is not None:
         try:
-            target.load_state_dict(sd)
+            cur.load_state_dict(sd)
             return
         except RuntimeError:
-            continue
-    raise RuntimeError("checkpoint does not match the model (tried wrapper, net and net.net)")
+            cur = getattr(cur, "net", None)
+    raise RuntimeError("checkpoint does not match the model (tried full wrapper chain)")
 
 
 def main():

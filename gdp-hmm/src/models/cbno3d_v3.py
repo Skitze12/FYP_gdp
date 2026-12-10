@@ -790,15 +790,18 @@ class MobiusDoseCalibrator(nn.Module):
 # ---------------------------------------------------------------------------
 class PrimaryIncidentFieldV3(nn.Module):
     """Exact state_dict parity with PrimaryIncidentField3D (raw_a_ptv, raw_a_beam),
-    with configurable body_channel / beam_channel so OneHotOAR (39 ch) reads true body (32) & beam (34)."""
+    with configurable body_channel / beam_channel (OneHotOAR safe!) AND optional zero-init
+    6 MV ray-traced primary dose fusion (``ray_channel``) for exact Step-0 warm-start parity."""
 
-    def __init__(self, in_channels: int, body_channel: int = 3, beam_channel: int = 5):
+    def __init__(self, in_channels: int, body_channel: int = 3, beam_channel: int = 5, ray_channel: int = None):
         super().__init__()
         self.body_channel = int(body_channel)
         self.beam_channel = int(beam_channel)
+        self.ray_channel = int(ray_channel) if ray_channel is not None else None
         self.has_phys_channels = int(in_channels) > max(self.body_channel, self.beam_channel)
         self.raw_a_ptv = nn.Parameter(torch.tensor(0.30))
         self.raw_a_beam = nn.Parameter(torch.tensor(-0.85))
+        self.a_ray = nn.Parameter(torch.zeros(())) if (self.ray_channel is not None and self.ray_channel < int(in_channels)) else None
 
     def forward(self, x_pad: torch.Tensor) -> torch.Tensor:
         a_ptv = F.softplus(self.raw_a_ptv)
@@ -807,7 +810,11 @@ class PrimaryIncidentFieldV3(nn.Module):
             ptv_rx = torch.maximum(x_pad[:, 0:1].float(), x_pad[:, 1:2].float()).clamp_min(0.0)
             body = (x_pad[:, self.body_channel : self.body_channel + 1].float() > 0.5).float()
             beam = x_pad[:, self.beam_channel : self.beam_channel + 1].float().clamp_min(0.0)
-            return (a_ptv * ptv_rx + a_beam * beam) * body
+            base = a_ptv * ptv_rx + a_beam * beam
+            if self.a_ray is not None:
+                d_ray = x_pad[:, self.ray_channel : self.ray_channel + 1].float().clamp_min(0.0)
+                base = (base + self.a_ray * d_ray).clamp_min(0.0)
+            return base * body
         return a_ptv * x_pad[:, 0:1].float().clamp_min(0.0) + 0.0 * a_beam
 
 
@@ -835,6 +842,7 @@ class CBNO3Dv3(nn.Module):
         anat_channels: int = 5,
         body_channel: int = 3,
         beam_channel: int = 5,
+        ray_channel: int = None,
         phase_basis_size=(8, 8, 8),
         complex_act: str = "modsilu",
         use_local_dw: bool = True,
@@ -899,7 +907,9 @@ class CBNO3Dv3(nn.Module):
             in_channels, c_fine=c_fine, c_mid=c_mid, c_global=c_global, anat_channels=anat_channels
         )
         self.primary_field = (
-            PrimaryIncidentFieldV3(in_channels, body_channel=body_channel, beam_channel=beam_channel)
+            PrimaryIncidentFieldV3(
+                in_channels, body_channel=body_channel, beam_channel=beam_channel, ray_channel=ray_channel
+            )
             if self.use_coherent_primary
             else None
         )
