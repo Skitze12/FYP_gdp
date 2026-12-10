@@ -7,6 +7,8 @@
 - ``complex_fft``: body-masked 3D real-to-complex Fourier loss (Charbonnier complex L1 capturing joint
       amplitude+phase + log1p-magnitude L1 equalizing low-frequency scatter and high-frequency PTV penumbra).
 """
+import math
+
 import torch
 import torch.nn as nn
 
@@ -393,3 +395,207 @@ class UCLAEdgeGradientLoss(nn.Module):
                 den = body.flatten(1).sum(1).clamp_min(1.0)
                 return (num / den).mean()
             return loss_map.mean()
+
+
+@LOSSES.register("complex_isodose_phasor")
+class ComplexIsodosePhasorLoss(nn.Module):
+    """Multi-Scale Cayley Isodose-Phasor Loss (CPML Part I):
+
+    Maps non-negative dose D >= 0 (network units = Gy / 10) onto the zero-anchored first-quadrant
+    complex unit-circle arc at clinical transition scales tau in taus (default (0.5, 3.0) = (5 Gy, 30 Gy)):
+
+        theta_tau(D) = (pi / 2) * D / (D + tau)  in  [0, pi / 2)
+        Phi_tau(D)   = exp(i * theta_tau(D)) - 1 = (cos(theta) - 1) + i * sin(theta)
+
+    Provable properties:
+      1. Zero-anchored at D = 0 (Phi_tau(0) = 0) -> zero Gibbs boundary ringing at the body contour.
+      2. Globally strictly convex in phase space (|dtheta| < pi/2 -> f''(dtheta) = 2*cos(dtheta) > 0)
+         with bi-Lipschitz chord equivalence 0.900*|dtheta| <= |Phi(p)-Phi(t)| <= |dtheta|.
+      3. Exact Complex Gradient Coupling: ||grad Phi(p) - grad Phi(t)||^2 = ||u_p - u_t||^2
+         + 4*sin^2(dtheta/2)*(u_p . u_t) -> zero constant-shift nullspace, non-vanishing 5 Gy & 30 Gy
+         cliff sensitivity, and Hermitian Charbonnier (L1-like TV) hotspot preservation.
+      4. Non-Hermitian full 3D complex FFT of Phi_tau(D): breaks conjugate symmetry (directional beam/cliff
+         polarity) and caps voxel magnitude to [0, sqrt(2)) so 70 Gy PTVs cannot drown out 5 Gy spillage 196x.
+    """
+
+    def __init__(
+        self,
+        taus=(0.5, 3.0),
+        grad_weight=1.0,
+        fft_weight=0.5,
+        chord_weight=0.25,
+        high_freq_boost=1.0,
+        mask_body=True,
+        smooth_pad=True,
+        eps=1e-4,
+        **_unused,
+    ):
+        super().__init__()
+        self.taus = tuple(float(t) for t in taus)
+        if not self.taus or any(t <= 0.0 for t in self.taus):
+            raise ValueError(f"taus must be positive floats, got {taus}")
+        self.grad_weight = float(grad_weight)
+        self.fft_weight = float(fft_weight)
+        self.chord_weight = float(chord_weight)
+        self.high_freq_boost = float(high_freq_boost)
+        self.mask_body = bool(mask_body)
+        self.smooth_pad = bool(smooth_pad)
+        self.eps = float(eps)
+        self._full_radial_cache = {}
+
+    @staticmethod
+    def _cayley_phasor(d: torch.Tensor, tau: float):
+        d_pos = d.clamp_min(0.0)
+        theta = (0.5 * math.pi) * (d_pos / (d_pos + tau))
+        return torch.cos(theta) - 1.0, torch.sin(theta)
+
+    def _full_radial_weight(self, shape_dhw, device, dtype):
+        key = (shape_dhw, device, dtype)
+        w = self._full_radial_cache.get(key)
+        if w is None:
+            d, h, w_dim = shape_dhw
+            fz = torch.fft.fftfreq(d, device=device, dtype=dtype) * 2.0
+            fy = torch.fft.fftfreq(h, device=device, dtype=dtype) * 2.0
+            fx = torch.fft.fftfreq(w_dim, device=device, dtype=dtype) * 2.0
+            zz, yy, xx = torch.meshgrid(fz, fy, fx, indexing="ij")
+            r = torch.sqrt((zz.square() + yy.square() + xx.square()) / 3.0)
+            w = 1.0 + self.high_freq_boost * r
+            if len(self._full_radial_cache) < 8:
+                self._full_radial_cache[key] = w
+        return w
+
+    def forward(self, pred, target, batch=None):
+        with torch.autocast(device_type=pred.device.type, enabled=False):
+            p = pred.float()
+            t = target.float()
+            if p.shape[-3:] != t.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, p.shape[-3:])
+
+            body = None
+            body_den = None
+            if self.mask_body and isinstance(batch, dict) and "body" in batch:
+                braw = batch["body"]
+                if braw.shape[-3:] != p.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(braw.float(), p.shape[-3:]) > 0.5).float()
+                else:
+                    body = (braw > 0.5).float()
+                body_den = body.flatten(1).sum(1).clamp_min(1.0)
+
+            eps = self.eps
+            eps_sq = eps * eps
+            total = p.new_zeros(())
+            s_fft = tuple(_next_7smooth_even(n) for n in p.shape[-3:]) if self.smooth_pad else None
+
+            for tau in self.taus:
+                pr, pi = self._cayley_phasor(p, tau)
+                tr, ti = self._cayley_phasor(t, tau)
+                if body is not None:
+                    pr, pi = pr * body, pi * body
+                    tr, ti = tr * body, ti * body
+
+                scale_loss = p.new_zeros(())
+
+                # 1. Pointwise Hermitian Charbonnier chord alignment (strictly convex in phase space)
+                if self.chord_weight > 0.0:
+                    c2 = (pr - tr).square() + (pi - ti).square()
+                    charb_c = torch.sqrt(c2 + eps_sq) - eps
+                    if body is not None:
+                        chord_l = (charb_c * body).flatten(1).sum(1).div(body_den).mean()
+                    else:
+                        chord_l = charb_c.mean()
+                    scale_loss = scale_loss + self.chord_weight * chord_l
+
+                # 2. Complex Isodose-Gradient Coupling (Theorem 2, edge-preserving Hermitian Charbonnier TV)
+                if self.grad_weight > 0.0:
+                    g2 = None
+                    for dim in (2, 3, 4):
+                        dr = _central_diff_fast(pr, dim) - _central_diff_fast(tr, dim)
+                        di = _central_diff_fast(pi, dim) - _central_diff_fast(ti, dim)
+                        d2 = dr.square() + di.square()
+                        g2 = d2 if g2 is None else (g2 + d2)
+                    charb_g = torch.sqrt(g2 + eps_sq) - eps
+                    if body is not None:
+                        grad_l = (charb_g * body).flatten(1).sum(1).div(body_den).mean()
+                    else:
+                        grad_l = charb_g.mean()
+                    scale_loss = scale_loss + self.grad_weight * grad_l
+
+                # 3. Non-Hermitian Full 3D Complex-Phasor FFT (breaks conjugate symmetry, bounded amplitude)
+                if self.fft_weight > 0.0:
+                    zp = torch.complex(pr, pi)
+                    zt = torch.complex(tr, ti)
+                    fp = torch.fft.fftn(zp, s=s_fft, dim=(-3, -2, -1), norm="ortho")
+                    ft = torch.fft.fftn(zt, s=s_fft, dim=(-3, -2, -1), norm="ortho")
+                    df = fp - ft
+                    f_err = torch.sqrt(df.real.square() + df.imag.square() + eps_sq) - eps
+                    if self.high_freq_boost > 0.0:
+                        f_err = f_err * self._full_radial_weight(f_err.shape[-3:], p.device, p.dtype)
+                    scale_loss = scale_loss + self.fft_weight * f_err.mean()
+
+                total = total + scale_loss
+
+            return total / float(len(self.taus))
+
+
+@LOSSES.register("madelung_gauge")
+class MadelungGaugeLoss(nn.Module):
+    """Madelung-Pythagorean Phase-Gauge Regularizer (CPML Part II — Exclusive to CBNO-3D!):
+
+    Given the weighted complex Born readout vector ``born_psi = [Re(psi), Im(psi)]`` of shape ``(B, 2C, D, H, W)``
+    with scalar dose ``D = ||psi||_2`` and unit complex phase-polarization vector ``u = psi / ||psi||_2``:
+
+        ||grad psi||_F^2 = ||grad D||_2^2 + D^2 ||grad u||_F^2   (Exact Madelung-Pythagorean identity)
+
+    Minimizes the dose-weighted projective Dirichlet energy:
+
+        L_Madelung = mean_{x, j} [ min(w(x), w(x + e_j)) * ||u(x + e_j) - u(x)||_2^2 ]
+
+    where ``w(x) = 1_body(x) * D_ref(x) / (D_ref(x) + tau)`` vanishes smoothly at zero-dose OAR nulls
+    and outside the body. Because ``u`` is 0-homogeneous in ``D``, ``dL_Madelung / dD == 0`` identically:
+    suppresses unobserved U(C) phase-vortex drift with ZERO blurring of physical dose cliffs or hotspots!
+    """
+
+    def __init__(self, tau=0.5, eps=1e-8, mask_body=True, **_unused):
+        super().__init__()
+        self.tau = float(tau)
+        self.eps = float(eps)
+        self.mask_body = bool(mask_body)
+
+    def forward(self, born_psi, target, batch=None):
+        with torch.autocast(device_type=born_psi.device.type, enabled=False):
+            psi = born_psi.float()
+            if psi.ndim != 5 or (psi.shape[1] % 2) != 0:
+                raise ValueError(f"madelung_gauge expects born_psi of shape (B, 2C, D, H, W), got {tuple(psi.shape)}")
+            psi_r, psi_i = psi.chunk(2, dim=1)
+            norm = torch.sqrt((psi_r.square() + psi_i.square()).sum(dim=1, keepdim=True) + self.eps)
+            ur = psi_r / norm
+            ui = psi_i / norm
+
+            t = target.float()
+            if t.shape[-3:] != psi.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, psi.shape[-3:])
+            t_pos = t.clamp_min(0.0)
+            w_vox = t_pos / (t_pos + self.tau)
+            if self.mask_body and isinstance(batch, dict) and "body" in batch:
+                braw = batch["body"]
+                if braw.shape[-3:] != psi.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(braw.float(), psi.shape[-3:]) > 0.5).float()
+                else:
+                    body = (braw > 0.5).float()
+                w_vox = w_vox * body
+
+            axis_losses = []
+            for dim in (2, 3, 4):
+                n = psi.size(dim)
+                if n <= 1:
+                    continue
+                dur = ur.narrow(dim, 1, n - 1) - ur.narrow(dim, 0, n - 1)
+                dui = ui.narrow(dim, 1, n - 1) - ui.narrow(dim, 0, n - 1)
+                g2 = (dur.square() + dui.square()).sum(dim=1, keepdim=True)
+                w_edge = torch.minimum(w_vox.narrow(dim, 1, n - 1), w_vox.narrow(dim, 0, n - 1))
+                num = (g2 * w_edge).flatten(1).sum(1)
+                den = w_edge.flatten(1).sum(1).clamp_min(1.0)
+                axis_losses.append((num / den).mean())
+            if not axis_losses:
+                return psi.sum() * 0.0
+            return torch.stack(axis_losses).mean()

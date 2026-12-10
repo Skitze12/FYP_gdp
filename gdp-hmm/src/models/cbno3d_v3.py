@@ -832,6 +832,7 @@ class CBNO3Dv3(nn.Module):
         use_mobius_res: bool = False,
         mobius_alpha_max: float = 0.8,
         use_se_potential: bool = False,
+        return_born_psi: bool = False,
         **_unused,
     ):
         super().__init__()
@@ -844,6 +845,7 @@ class CBNO3Dv3(nn.Module):
         self.use_semicircle_unc = bool(use_semicircle_unc)
         self.use_physical_spacing = bool(use_physical_spacing)
         self.ref_spacing_mm = float(ref_spacing_mm)
+        self.return_born_psi = bool(return_born_psi)
         self.phasor_mode = str(phasor_mode).lower()
         if self.phasor_mode not in ("none", "structure_graph", "voxel"):
             raise ValueError(f"phasor_mode must be none|structure_graph|voxel, got '{phasor_mode}'")
@@ -1032,6 +1034,23 @@ class CBNO3Dv3(nn.Module):
                 return True
         return False
 
+    def _readout_with_psi(self, psi_r: torch.Tensor, psi_i: torch.Tensor, psi0: torch.Tensor = None, conv_dtype=None):
+        """Exact CoherentBornReadout3D forward also returning the weighted complex Born vector [Re(psi), Im(psi)]."""
+        rd = self.readout
+        zr, zi = rd.mixer.forward_ri(psi_r, psi_i, conv_dtype=conv_dtype, out_fp32=True)
+        g = rd.scat_gain.view(1, -1, 1, 1, 1)
+        zr = zr * g
+        zi = zi * g
+        if psi0 is not None:
+            z0r = zr[:, :1] + psi0
+            zr = torch.cat([z0r, zr[:, 1:]], dim=1) if zr.shape[1] > 1 else z0r
+        w = F.softplus(rd.log_w).view(1, -1, 1, 1, 1)
+        wr = w * zr
+        wi = w * zi
+        energy = (wr.square() + wi.square()).sum(dim=1, keepdim=True)
+        pred = energy if rd.mode == "born_intensity" else (torch.sqrt(energy + rd.eps) - math.sqrt(rd.eps))
+        return pred, torch.cat([wr, wi], dim=1)
+
     def forward(self, batch):
         x = batch["data"] if isinstance(batch, dict) else batch
         cond = self._get_cond(batch, x)
@@ -1111,8 +1130,15 @@ class CBNO3Dv3(nn.Module):
                     pf_r, pf_i = self._run_fine(step, pf_r, pf_i, vr_f, vi_f, conv_dtype)
 
                 # 5. Coherent Born-Rule Readout (/1) + Native-Resolution 3-Scale Deep Supervision (/2, /4)
-                pred_pad = self.readout.forward_ri(pf_r, pf_i, psi0=psi0_f, conv_dtype=conv_dtype)
-                out = {"pred": crop_to(pred_pad, orig_size)}
+                if self.return_born_psi:
+                    pred_pad, born_psi_pad = self._readout_with_psi(pf_r, pf_i, psi0=psi0_f, conv_dtype=conv_dtype)
+                    out = {
+                        "pred": crop_to(pred_pad, orig_size),
+                        "born_psi": crop_to(born_psi_pad, orig_size),
+                    }
+                else:
+                    pred_pad = self.readout.forward_ri(pf_r, pf_i, psi0=psi0_f, conv_dtype=conv_dtype)
+                    out = {"pred": crop_to(pred_pad, orig_size)}
 
                 if self.deep_supervision and self.mid_readout is not None and self.global_readout is not None:
                     mid_orig = tuple(max(1, s // 2) for s in orig_size)

@@ -337,6 +337,7 @@ def test_all_ofat_modes_ddp_grads_and_configs():
         "v3_p1_mobius.yaml",
         "cbno3d_v3_full.yaml",
         "cbno3d_v3_finetune.yaml",
+        "cbno3d_v3_finetune_cpml.yaml",
     ]
     for yname in ofat_yamls:
         cfg = load_config(str(yaml_dir / yname))
@@ -587,6 +588,120 @@ def test_finetune_config_and_v2_to_v3_onehot_warmstart():
     print(f"[PASS] cbno3d_v3_finetune.yaml verified: {len(filtered)}/{len(src_sd)} ({ratio:.1%}) v2 weights warm-started + 100% finite grads!")
 
 
+def test_cpml_theorems_and_finetune_config():
+    import math
+    from src.losses import build_loss
+    from src.losses.official_and_spectral import (
+        ComplexIsodosePhasorLoss,
+        MadelungGaugeLoss,
+        UCLAEdgeGradientLoss,
+    )
+    from src.models import build_model
+
+    torch.manual_seed(67)
+
+    # --- Theorem 1: Zero-anchoring + bi-Lipschitz chord equivalence in [0, pi/2) ---
+    pr0, pi0 = ComplexIsodosePhasorLoss._cayley_phasor(torch.zeros(1), 0.5)
+    assert float(pr0.abs().max()) == 0.0 and float(pi0.abs().max()) == 0.0, "Zero-anchoring violated!"
+    d1 = torch.rand(5000) * 10.0
+    d2 = torch.rand(5000) * 10.0
+    for tau in (0.5, 3.0):
+        th1 = (0.5 * math.pi) * d1 / (d1 + tau)
+        th2 = (0.5 * math.pi) * d2 / (d2 + tau)
+        dth = (th1 - th2).abs()
+        r1, i1 = ComplexIsodosePhasorLoss._cayley_phasor(d1, tau)
+        r2, i2 = ComplexIsodosePhasorLoss._cayley_phasor(d2, tau)
+        chord = torch.sqrt((r1 - r2).square() + (i1 - i2).square())
+        c_lo = 2.0 * math.sqrt(2.0) / math.pi
+        assert (chord >= c_lo * dth - 1e-6).all() and (chord <= dth + 1e-6).all(), "Theorem 1 bi-Lipschitz bound failed!"
+
+    # --- Theorem 2: Exact Complex Gradient Coupling + Zero Shift Nullspace + 5 Gy Sensitivity ---
+    # 1. Algebraic identity at random continuous gradients (u_p, u_t, theta_p, theta_t)
+    th_p = torch.rand(1000) * (0.49 * math.pi)
+    th_t = torch.rand(1000) * (0.49 * math.pi)
+    u_p = torch.randn(1000, 3)
+    u_t = torch.randn(1000, 3)
+    lhs = ((torch.cos(th_p)[:, None] * u_p - torch.cos(th_t)[:, None] * u_t).square()
+           + (torch.sin(th_p)[:, None] * u_p - torch.sin(th_t)[:, None] * u_t).square()).sum(-1)
+    rhs = (u_p - u_t).square().sum(-1) + 4.0 * torch.sin(0.5 * (th_p - th_t)).square() * (u_p * u_t).sum(-1)
+    assert (lhs - rhs).abs().max().item() < 1e-5, "Theorem 2 exact algebraic identity failed!"
+
+    # 2. Constant-shift nullspace: UCLA L_grad == 0 on p = t + 0.3, while CPML spatial gradient > 0!
+    ramp = torch.linspace(0.2, 0.8, 12).view(1, 1, 12, 1, 1).expand(1, 1, 12, 10, 10).clone()
+    shifted = ramp + 0.3  # +3 Gy constant shift -> identical spatial gradient!
+    body = torch.ones_like(ramp)
+    ucla_g = UCLAEdgeGradientLoss(k_edge=50, lambda_edge=0.1, lambda_smooth=0.05, clamp_max=6.0)
+    cpg_only = ComplexIsodosePhasorLoss(taus=(0.5, 3.0), grad_weight=1.0, fft_weight=0.0, chord_weight=0.0, eps=1e-6)
+    assert float(ucla_g(shifted, ramp, {"body": body})) < 1e-10, "UCLA L_grad unexpectedly caught constant shift!"
+    cpg_shift = float(cpg_only(shifted, ramp, {"body": body}))
+    assert cpg_shift > 1e-3, f"Theorem 2 shift coupling failed to fire: {cpg_shift}"
+    # Exact zero when pred == target
+    cpml_full = ComplexIsodosePhasorLoss(taus=(0.5, 3.0))
+    assert float(cpml_full(ramp, ramp, {"body": body})) < 1e-7, "CPML non-zero on identical pred == target!"
+
+    # --- Theorem 3: Exact Madelung-Pythagorean Gauge Orthogonality (dL_Madelung / dD == 0!) ---
+    # 1. Spatially constant complex unit phase u with sharp dose cliffs -> MadelungGaugeLoss == 0!
+    D_cliff = torch.where(torch.arange(10).view(1, 1, 10, 1, 1) < 5, 7.0, 0.5).expand(1, 1, 10, 10, 10).clone()
+    u_const_r = torch.full((1, 4, 10, 10, 10), 0.5)  # ||u||_2^2 = 4*0.25 = 1
+    u_const_i = torch.zeros_like(u_const_r)
+    mad_loss = MadelungGaugeLoss(tau=0.5, eps=1e-12, mask_body=True)
+    psi_const = torch.cat([D_cliff * u_const_r, D_cliff * u_const_i], dim=1)
+    assert float(mad_loss(psi_const, D_cliff, {"body": torch.ones_like(D_cliff)})) < 1e-10, "Non-zero Madelung loss on coherent field!"
+
+    # 2. Exact zero gradient w.r.t. scalar dose D while strictly non-zero w.r.t. phase vector u!
+    D_var = (torch.rand(1, 1, 8, 8, 8) * 6.0 + 1.0).requires_grad_(True)
+    raw_ur = torch.randn(1, 4, 8, 8, 8)
+    raw_ui = torch.randn(1, 4, 8, 8, 8)
+    unorm = torch.sqrt((raw_ur.square() + raw_ui.square()).sum(dim=1, keepdim=True))
+    ur_var = (raw_ur / unorm).detach().requires_grad_(True)
+    ui_var = (raw_ui / unorm).detach().requires_grad_(True)
+    psi_var = torch.cat([D_var * ur_var, D_var * ui_var], dim=1)
+    target_var = torch.rand(1, 1, 8, 8, 8) * 6.0 + 0.5
+    lm = mad_loss(psi_var, target_var, {"body": torch.ones_like(target_var)})
+    lm.backward()
+    d_grad_max = float(D_var.grad.abs().max().item())
+    u_grad_max = float(max(ur_var.grad.abs().max().item(), ui_var.grad.abs().max().item()))
+    assert d_grad_max < 1e-6, f"Theorem 3 dL_Madelung/dD == 0 violated! max |dL/dD| = {d_grad_max}"
+    assert u_grad_max > 1e-3, f"MadelungGaugeLoss did not push phase-vortex jitter! max |dL/du| = {u_grad_max}"
+
+    # --- End-to-End cbno3d_v3_finetune_cpml.yaml parity + 100%-finite-grad check ---
+    cfg = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune_cpml.yaml"))
+    cfg.model.params.c_global = 16
+    cfg.model.params.c_mid = 8
+    cfg.model.params.c_fine = 4
+    cfg.model.params.n_global_layers = 2
+    cfg.model.params.n_mid_layers = 1
+    cfg.model.params.n_fine_steps = 1
+    cfg.model.params.phasor_dim = 8
+    cfg.model.params.boundary_pad = 2
+
+    m_cpml = build_model(cfg, in_channels=10)
+    batch = _tiny_batch(bs=1, shape=(16, 16, 20), spacing=(2.0, 2.5, 2.5))
+    # Verify return_born_psi=True produces identical pred to return_born_psi=False
+    m_cpml.eval()
+    with torch.no_grad():
+        o_psi = m_cpml(batch)
+        m_cpml.net.net.return_born_psi = False
+        o_nop = m_cpml(batch)
+        m_cpml.net.net.return_born_psi = True
+    assert (o_psi["pred"] - o_nop["pred"]).abs().max().item() < 1e-6, "return_born_psi changed pred!"
+    assert tuple(o_psi["born_psi"].shape) == (1, 8, 16, 16, 20)
+
+    # Full forward + composite CPML loss + backward
+    loss_fn = build_loss(cfg)
+    m_cpml.train()
+    out = m_cpml(batch)
+    total, parts = loss_fn(out, batch)
+    assert torch.isfinite(total), f"Non-finite CPML composite loss: {total} ({parts})"
+    assert "complex_isodose_phasor" in parts and "madelung_gauge@born_psi" in parts
+    total.backward()
+    missing = [k for k, p in m_cpml.named_parameters() if p.requires_grad and p.grad is None]
+    nonfin = [k for k, p in m_cpml.named_parameters() if p.requires_grad and not torch.isfinite(p.grad).all()]
+    assert not missing, f"Unused params in cbno3d_v3_finetune_cpml: {missing}"
+    assert not nonfin, f"Non-finite grads in cbno3d_v3_finetune_cpml: {nonfin}"
+    print(f"[PASS] CPML Theorems 1-3 verified (shift={cpg_shift:.4f}, |dL_M/dD|={d_grad_max:.2e}, |dL_M/du|={u_grad_max:.2e}) + full CPML config!")
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -599,4 +714,5 @@ if __name__ == "__main__":
     test_flip_tta_equivariance_and_onehot_v3()
     test_clinical_dvh_metrics_and_wilcoxon_fdr()
     test_finetune_config_and_v2_to_v3_onehot_warmstart()
-    print("\nALL 11 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL & WARMSTART TESTS PASSED!")
+    test_cpml_theorems_and_finetune_config()
+    print("\nALL 12 CBNO-3D v3 THEOREM, LOSS, TTA, CLINICAL, CPML & WARMSTART TESTS PASSED!")

@@ -1,0 +1,26 @@
+# CBNO-3D v3 Warm-Start Fine-Tune with Novel CPML (Cayley Isodose-Phasor + Madelung-Gauge Loss):
+# Direct 1-variable ablation partner to cbno3d_v3_finetune.yaml (replacing UCLA's ucla_edge_grad + real complex_fft
+# with our mathematically proven Complex Isodose-Phasor + CBNO-3D-exclusive Madelung-Pythagorean Gauge loss!).
+#
+# Launch on Colab A100 (~9h total for 12 epochs, bs=2, bf16):
+#   python train.py configs/experiments/fyp2/cbno3d_v3_finetune_cpml.yaml --exp-name fyp2_cbno3d_v3_cpml_s0 \
+#     --opts output_root=/content/runs data.cache_dir=/content/c128x128x208 \
+#            train.init_from=/content/runs/fyp2_cbno3d_v2_s0/best.pt
+#
+# Evaluate with Flip TTA + Medical Physics clinical DVH indices + paired Wilcoxon-FDR stats:
+#   python test.py --run /content/runs/fyp2_cbno3d_v3_cpml_s0 --ckpt best --split valid --tta flip_hw --clinical
+_base_: [cbno3d_v3_finetune.yaml]
+
+model:
+  params:
+    return_born_psi: true            # Exposes weighted Born wavefield [Re(psi), Im(psi)] for MadelungGaugeLoss
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.5, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 6], include_body: true}}
+  - {name: complex_isodose_phasor, weight: 0.35, params: {taus: [0.5, 3.0], grad_weight: 1.0, fft_weight: 0.5, chord_weight: 0.25, high_freq_boost: 1.0, mask_body: true}}
+  - {name: madelung_gauge, weight: 0.02, key: born_psi, params: {tau: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}
+  - {name: semicircle_uncertainty, weight: 0.05, key: unc_psi, params: {gamma: 5.0, mask_mode: body_weighted, high_weight: 2.0}}
