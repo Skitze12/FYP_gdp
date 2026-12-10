@@ -817,6 +817,14 @@ def test_physics_ray_prior_6mv_and_exact_morphism():
     rad_bone = float(prior.compute_physics_channels(x_bone)[0, 3, 4, 23:25, 44:52].mean())
     assert rad_bone > rad_lung * 3.0, f"Bone WEPL must strongly exceed Lung WEPL! bone={rad_bone:.3f} vs lung={rad_lung:.3f}"
 
+    # --- 2b. Multi-Energy Preset Check (15 MV penetrates deeper & spares skin more than 6 MV, while WEPL stays identical!) ---
+    prior_15 = PhysicsRayPrior3D(torch.nn.Identity(), beam_energy_mv="15MV", n_angles=24, ray_grid_size=48).eval()
+    phys_15 = prior_15.compute_physics_channels(x)
+    ext_15 = float(phys_15[0, 1, 4, 23:25, 14:22].mean())
+    wepl_diff = float((phys_15[:, 3] - d_rad).abs().max().item())
+    assert ext_15 > ext_dose * 1.10, f"15 MV must penetrate deeper at exit than 6 MV! 15MV={ext_15:.3f} vs 6MV={ext_dose:.3f}"
+    assert wepl_diff < 1e-6, f"WEPL d_rad must be 100% energy-independent! diff={wepl_diff}"
+
     # --- 3. Exact D_24 Flip Equivariance (flip_h, flip_w, flip_hw) on non-square H!=W with asymmetric heterogeneity! ---
     x_asym = x.clone()
     x_asym[:, 4, :, 14:24, 52:74] = 1.6

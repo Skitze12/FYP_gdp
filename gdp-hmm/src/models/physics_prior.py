@@ -28,32 +28,50 @@ import torch.nn.functional as F
 _HU_KNOTS = (-1000.0, -800.0, -100.0, 0.0, 100.0, 1000.0)
 _RHO_KNOTS = (0.001, 0.20, 0.95, 1.00, 1.08, 1.70)
 
+# Clinical linac photon beam presets (mu_water_mm, d_buildup_mm) across standard hospital energies
+BEAM_ENERGY_PRESETS = {
+    "6mv":   (0.0048, 15.0),
+    "6fff":  (0.0052, 14.0),
+    "10mv":  (0.0038, 25.0),
+    "10fff": (0.0041, 23.0),
+    "15mv":  (0.0033, 30.0),
+    "18mv":  (0.0031, 32.0),
+}
+
 
 class PhysicsRayPrior3D(nn.Module):
-    """Wraps a network and appends 4 analytical 6 MV physics channels to ``batch['data']`` on GPU."""
+    """Wraps a network and appends 4 analytical photon-physics channels to ``batch['data']`` on GPU."""
 
     N_PHYS_CHANNELS = 4  # [rho_e, D_ray, D_scat, d_rad_mean]
 
     def __init__(
         self,
         net: nn.Module,
+        beam_energy_mv: str = "6MV",
         n_angles: int = 24,
         ray_grid_size: int = 80,
+        angle_chunk: int = 8,
         denom_hu: float = 500.0,
         voxel_spacing_mm=(2.0, 2.5, 2.5),
-        mu_water_mm: float = 0.0048,
-        d_buildup_mm: float = 15.0,
+        mu_water_mm: float = None,
+        d_buildup_mm: float = None,
         sad_mm: float = 1000.0,
     ):
         super().__init__()
         self.net = net
+        key = str(beam_energy_mv).strip().lower().replace(" ", "")
+        if key not in BEAM_ENERGY_PRESETS:
+            raise ValueError(f"beam_energy_mv must be one of {sorted(BEAM_ENERGY_PRESETS)}, got '{beam_energy_mv}'")
+        def_mu, def_db = BEAM_ENERGY_PRESETS[key]
+        self.beam_energy_mv = str(beam_energy_mv)
         # Even multiple of 4 (default 24 -> 15 deg) guarantees exact D_24 symmetry under flip_h, flip_w, flip_hw!
         self.n_angles = int(n_angles)
         self.ray_grid_size = int(ray_grid_size)
+        self.angle_chunk = max(1, int(angle_chunk))
         self.denom_hu = float(denom_hu)
         self.voxel_spacing_mm = tuple(float(v) for v in voxel_spacing_mm)
-        self.mu_water_mm = float(mu_water_mm)
-        self.d_buildup_mm = float(d_buildup_mm)
+        self.mu_water_mm = float(def_mu if mu_water_mm is None else mu_water_mm)
+        self.d_buildup_mm = float(def_db if d_buildup_mm is None else d_buildup_mm)
         self.sad_mm = float(sad_mm)
 
         # Precompute fixed angle ring phi_m = 2*pi*m / M matching toolkit.py (x = cos phi, y = sin phi)
@@ -229,36 +247,41 @@ class PhysicsRayPrior3D(nn.Module):
             dx_m = dx_mm * (w / float(wm))
             fwd_grid, inv_grid, step_mm, inv_sq = self._get_ray_grids(hm, wm, dy_m, dx_m, dev)
 
-            # Stack [rho_m, ptv_m] as (B * Dm, 2, Hm, Wm) for fast batched 2D axial ray rotation
-            pair_2d = torch.cat([rho_m, ptv_m], dim=1).permute(0, 2, 1, 3, 4).reshape(bsz * dm, 2, hm, wm)
+            # Zero-sync chunked angle batching (e.g. 3 chunks of 8 angles -> 3 fwd + 3 inv CUDA launches instead of 48!)
+            pair_5d = torch.cat([rho_m, ptv_m], dim=1).permute(0, 2, 1, 3, 4)  # (B, Dm, 2, Hm, Wm)
             d_ray_acc = torch.zeros((bsz, dm, hm, wm), device=dev, dtype=torch.float32)
             d_rad_acc = torch.zeros((bsz, dm, hm, wm), device=dev, dtype=torch.float32)
+            s_dim = self.ray_grid_size
 
-            # Single tiny 24-element active-angle check (skips ~15 inactive angles on IMRT with only 1 sync!)
-            active_angles = (beam_w.amax(dim=0) > 1e-4).nonzero(as_tuple=False).flatten().tolist()
-            for m in active_angles:
-                wm_b = beam_w[:, m]  # (B,)
-                fg = fwd_grid[m : m + 1].expand(bsz * dm, -1, -1, -1)
-                rot = F.grid_sample(pair_2d, fg, mode="bilinear", padding_mode="zeros", align_corners=True)
-                rho_rot = rot[:, 0:1]  # (B*Dm, 1, S, S)
+            for m0 in range(0, self.n_angles, self.angle_chunk):
+                m1 = min(self.n_angles, m0 + self.angle_chunk)
+                kc = m1 - m0
+                # Expand (B, Dm, 2, Hm, Wm) -> (B * kc * Dm, 2, Hm, Wm) using zero-copy view/expand before grid_sample
+                p_in = pair_5d.unsqueeze(1).expand(bsz, kc, dm, 2, hm, wm).reshape(bsz * kc * dm, 2, hm, wm)
+                fg = fwd_grid[m0:m1].unsqueeze(0).unsqueeze(2).expand(bsz, kc, dm, s_dim, s_dim, 2).reshape(bsz * kc * dm, s_dim, s_dim, 2)
+                rot = F.grid_sample(p_in, fg, mode="bilinear", padding_mode="zeros", align_corners=True)
+                rho_rot = rot[:, 0:1]  # (B*kc*Dm, 1, S, S)
                 ptv_rot = rot[:, 1:2]
 
                 # Exact radiological water-equivalent depth from skin entry (mm WEPL)
                 d_rad_rot = torch.cumsum(rho_rot, dim=-1) * step_mm
 
-                # Exact 6 MV build-up * Beer-Lambert attenuation * inverse-square law
+                # Exact photon build-up * Beer-Lambert attenuation * inverse-square law
                 k_beam = (1.0 - torch.exp(-d_rad_rot / self.d_buildup_mm)) * torch.exp(-self.mu_water_mm * d_rad_rot) * inv_sq
 
-                # Exact Beam's-Eye-View (BEV) multi-level PTV aperture + PTV-depth MU calibration
+                # Exact Beam's-Eye-View (BEV) multi-level PTV aperture + Rx-weighted PTV-depth MU calibration
                 bev_rx = ptv_rot.amax(dim=-1, keepdim=True)
-                ptv_mask_rot = (ptv_rot > 0.1).float()
-                ptv_cnt = ptv_mask_rot.sum(dim=-1, keepdim=True)
-                k_at_ptv = (k_beam * ptv_mask_rot).sum(dim=-1, keepdim=True) / ptv_cnt.clamp_min(1.0)
+                ptv_w_sum = ptv_rot.sum(dim=-1, keepdim=True)
+                k_at_ptv = torch.where(
+                    ptv_w_sum > 0.1,
+                    (k_beam * ptv_rot).sum(dim=-1, keepdim=True) / ptv_w_sum.clamp_min(1e-4),
+                    torch.ones_like(ptv_w_sum),
+                )
                 mu_factor = (k_beam / k_at_ptv.clamp_min(0.15)).clamp(0.0, 2.0)
                 d_beam_rot = bev_rx * mu_factor
 
-                # Rotate [d_beam_rot, d_rad_rot] back to patient grid in one call
-                ig = inv_grid[m : m + 1].expand(bsz * dm, -1, -1, -1)
+                # Rotate [d_beam_rot, d_rad_rot] back to patient grid in ONE batched CUDA kernel
+                ig = inv_grid[m0:m1].unsqueeze(0).unsqueeze(2).expand(bsz, kc, dm, hm, wm, 2).reshape(bsz * kc * dm, hm, wm, 2)
                 back = F.grid_sample(
                     torch.cat([d_beam_rot, d_rad_rot], dim=1),
                     ig,
@@ -266,10 +289,10 @@ class PhysicsRayPrior3D(nn.Module):
                     padding_mode="zeros",
                     align_corners=True,
                 )
-                back = back.view(bsz, dm, 2, hm, wm)
-                w_view = wm_b.view(bsz, 1, 1, 1)
-                d_ray_acc = d_ray_acc + w_view * back[:, :, 0]
-                d_rad_acc = d_rad_acc + w_view * back[:, :, 1]
+                back = back.view(bsz, kc, dm, 2, hm, wm)
+                w_chunk = beam_w[:, m0:m1].view(bsz, kc, 1, 1, 1)
+                d_ray_acc = d_ray_acc + (w_chunk * back[:, :, :, 0]).sum(dim=1)
+                d_rad_acc = d_rad_acc + (w_chunk * back[:, :, :, 1]).sum(dim=1)
 
             d_ray_m = d_ray_acc.unsqueeze(1) * body_m
             d_rad_m = (d_rad_acc.unsqueeze(1) / 200.0).clamp(0.0, 2.5) * body_m
