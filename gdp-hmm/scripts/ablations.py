@@ -31,8 +31,8 @@ EVAL_DIR = "eval_valid_best"
 
 # (name, group, override, what changes, why we test it (evidence from the EDA))
 A = []
-def add(name, group, override, what, why, compare="baseline0"):
-    A.append(dict(name=name, group=group, override=override, what=what, why=why, compare=compare))
+def add(name, group, override, what, why, compare="baseline0", base="baseline0"):
+    A.append(dict(name=name, group=group, override=override, what=what, why=why, compare=compare, base=base))
 
 # ---- A. inputs: configuration switches of the cached dataset -------------------------------------------------------------------------------
 add("a01_beam_p99", "A inputs", {"data": {"beam_norm": "p99"}}, "beam_plate divided by its own 99th percentile",
@@ -177,22 +177,34 @@ add("h07_top1_recipe", "E optimisation", {"train": {"optimizer": "adam", "weight
     "the top solution's whole training recipe: Adam, no weight decay, accumulation 4, fp16, plateau schedule, early stopping (patience 10)",
     "changes six things at once, on purpose: it asks whether the recipe as a package beats baseline0; h04-h06 isolate the parts. Needs a GPU that supports fp16 (all do)")
 
+# ---- H. orthogonal (Milestone 2): Leave-One-Out pruning from configs/experiments/orthogonal.yaml -----------------------------------------------
+add("ortho_no_beam_p99", "H orthogonal LOO", {"data": {"beam_norm": "none"}}, "LOO from orthogonal: revert beam_norm to none",
+    "verify a01_beam_p99 still contributes on top of the other 3 orthogonal winners", compare="orthogonal", base="orthogonal")
+add("ortho_no_head_init_mask", "H orthogonal LOO", {"head": {"mask_output": False, "init_output_mean": None}}, "LOO from orthogonal: disable body masking and output bias init",
+    "verify a10_head_init_mask still contributes on top of the other 3 orthogonal winners", compare="orthogonal", base="orthogonal")
+add("ortho_no_loss_weighted", "H orthogonal LOO", {"loss": [{"name": "l1", "weight": 1.0}]}, "LOO from orthogonal: revert weighted_l1 back to plain l1",
+    "verify a12_loss_weighted still contributes on top of the other 3 orthogonal winners", compare="orthogonal", base="orthogonal")
+add("ortho_no_unet_d5", "H orthogonal LOO", {"model": {"params": {"depth": 4}}}, "LOO from orthogonal: revert U-Net depth from 5 back to 4",
+    "verify b02_unet_d5 still contributes on top of the other 3 orthogonal winners", compare="orthogonal", base="orthogonal")
+
 BY_NAME = {a["name"]: a for a in A}
+BASELINES = ("baseline0", "orthogonal")
 
 
 def cfg_path(name):
-    return EXP_DIR / "baseline0.yaml" if name == "baseline0" else ABL_DIR / f"{name}.yaml"
+    return EXP_DIR / f"{name}.yaml" if name in BASELINES else ABL_DIR / f"{name}.yaml"
 
 
 def cmd_configs(args):
-    if not (EXP_DIR / "baseline0.yaml").exists():
-        print(f"WARNING: {EXP_DIR / 'baseline0.yaml'} does not exist; the ablation files inherit from it.")
+    for b in BASELINES:
+        if not (EXP_DIR / f"{b}.yaml").exists():
+            print(f"WARNING: {EXP_DIR / f'{b}.yaml'} does not exist; ablation files inherit from it.")
     ABL_DIR.mkdir(parents=True, exist_ok=True)
     for a in A:
         p = cfg_path(a["name"])
         if p.exists() and not args.force:
             print(f"exists  {p.relative_to(ROOT)}"); continue
-        body = yaml.safe_dump({"_base_": ["../baseline0.yaml"], **a["override"]}, sort_keys=False, default_flow_style=None)
+        body = yaml.safe_dump({"_base_": [f"../{a['base']}.yaml"], **a["override"]}, sort_keys=False, default_flow_style=None)
         p.write_text(f"# {a['name']}: {a['what']}\n# why: {a['why']}\n# compare with: {a['compare']} (identical except for this change)\n{body}")
         print(f"wrote   {p.relative_to(ROOT)}")
     print("\nGroup B (head) needs src/models/head.py + the 1-line change in build_model.")
@@ -214,7 +226,8 @@ def is_trained(run_dir, epochs):
 
 def cmd_list(args):
     rows = []
-    for a in [dict(name="baseline0", group="0 baseline", what="plain baseline")] + A:
+    for a in [dict(name="baseline0", group="0 baseline", what="plain baseline"),
+              dict(name="orthogonal", group="0 baseline", what="stacked 4 orthogonal FYP-1 winners (beam_p99 + head_init_mask + weighted_l1 + unet_d5)")] + A:
         runs = sorted(RUNS.glob(f"{a['name']}_s*"))
         info = []
         for r in runs:

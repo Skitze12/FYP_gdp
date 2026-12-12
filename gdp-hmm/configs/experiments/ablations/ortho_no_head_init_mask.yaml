@@ -1,0 +1,5 @@
+# ortho_no_head_init_mask: LOO from orthogonal: disable body masking and output bias init
+# why: verify a10_head_init_mask still contributes on top of the other 3 orthogonal winners
+# compare with: orthogonal (identical except for this change)
+_base_: [../orthogonal.yaml]
+head: {mask_output: false, init_output_mean: null}

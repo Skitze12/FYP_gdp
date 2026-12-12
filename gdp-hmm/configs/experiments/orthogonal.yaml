@@ -1,0 +1,23 @@
+# orthogonal: Milestone 2 orthogonal model stacking the 4 proven FYP-1 OFAT winners
+#   - a01_beam_p99        (data.beam_norm: p99)
+#   - a10_head_init_mask  (head.mask_output: true, head.init_output_mean: 0.86)
+#   - a12_loss_weighted   (weighted_l1, alpha: 2.0 -> 3x weight >5 Gy)
+#   - b02_unet_d5         (unet3d depth: 5)
+# Compare with: baseline0
+_base_: [baseline0.yaml]
+
+data:
+  beam_norm: p99
+
+head:
+  mask_output: true
+  init_output_mean: 0.86
+
+loss:
+  - name: weighted_l1
+    weight: 1.0
+    params: {alpha: 2.0}
+
+model:
+  params:
+    depth: 5

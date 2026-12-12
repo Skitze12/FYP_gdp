@@ -1,0 +1,6 @@
+# ortho_no_unet_d5: LOO from orthogonal: revert U-Net depth from 5 back to 4
+# why: verify b02_unet_d5 still contributes on top of the other 3 orthogonal winners
+# compare with: orthogonal (identical except for this change)
+_base_: [../orthogonal.yaml]
+model:
+  params: {depth: 4}

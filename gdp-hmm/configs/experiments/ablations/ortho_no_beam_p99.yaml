@@ -1,0 +1,5 @@
+# ortho_no_beam_p99: LOO from orthogonal: revert beam_norm to none
+# why: verify a01_beam_p99 still contributes on top of the other 3 orthogonal winners
+# compare with: orthogonal (identical except for this change)
+_base_: [../orthogonal.yaml]
+data: {beam_norm: none}

@@ -1,0 +1,6 @@
+# ortho_no_loss_weighted: LOO from orthogonal: revert weighted_l1 back to plain l1
+# why: verify a12_loss_weighted still contributes on top of the other 3 orthogonal winners
+# compare with: orthogonal (identical except for this change)
+_base_: [../orthogonal.yaml]
+loss:
+- {name: l1, weight: 1.0}
