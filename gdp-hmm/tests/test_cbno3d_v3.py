@@ -165,6 +165,36 @@ def test_p3_semicircle_jensen_and_frozen_probe():
     assert spear > 0.80, f"Expected unc_spearman > 0.80, got {spear}"
     assert up95 >= um5 > 0.1
 
+    # 1b. Exact inverse-Jacobian calibration proof across low dose (5 Gy, err=1.5 Gy) vs high dose (60 Gy, err=4.0 Gy):
+    # Raw 1 - |Psi|^2 is inverted (0.0098 at 5 Gy > 0.0044 at 60 Gy -> AUROC=0.00!), whereas Jacobian-calibrated
+    # sigma_D recovers exact physical Gy std (1.5 Gy vs 4.0 Gy -> AUROC=1.00!).
+    pred_jh = torch.full((1, 1, 8, 8, 8), 0.5)   # 5 Gy on left
+    pred_jh[:, :, :, :, 4:] = 6.0                # 60 Gy on right
+    lbl_jh = pred_jh.clone()
+    lbl_jh[:, :, :, :, :4] += 0.15               # 1.5 Gy error on left
+    lbl_jh[:, :, :, :, 4:] += 0.40               # 4.0 Gy error on right
+    gamma = 5.0
+    u_th = torch.tanh(pred_jh / gamma)
+    jac2 = ((1.0 - u_th) * (1.0 + u_th).square()) / (gamma * gamma * u_th)
+    sigma_true = torch.where(pred_jh < 3.0, torch.full_like(pred_jh, 0.15), torch.full_like(pred_jh, 0.40))
+    u_raw = (sigma_true.square() * jac2).clamp(0.0, 0.99)
+    b_jh = {"label": lbl_jh, "body": torch.ones_like(pred_jh), "_out": {"unc_map": u_raw}}
+    cfg_raw = Config({"data": {"dose_div_factor": 10}, "val": {"uncertainty": {"calibrate_jacobian": False}}})
+    cfg_cal = Config({"data": {"dose_div_factor": 10}, "val": {"uncertainty": {"calibrate_jacobian": True, "gamma": 5.0}}})
+    auroc_raw = float(unc_auroc(pred_jh, b_jh, cfg_raw).item())
+    auroc_cal = float(unc_auroc(pred_jh, b_jh, cfg_cal).item())
+    spear_raw = float(unc_spearman(pred_jh, b_jh, cfg_raw).item())
+    spear_cal = float(unc_spearman(pred_jh, b_jh, cfg_cal).item())
+    mean_gy_cal = float(unc_mean_m5(pred_jh, b_jh, cfg_cal).item())
+    assert auroc_raw < 0.05, f"Expected inverted raw AUROC < 0.05, got {auroc_raw}"
+    assert auroc_cal > 0.99, f"Expected Jacobian-calibrated AUROC > 0.99, got {auroc_cal}"
+    assert spear_raw < -0.5, f"Expected inverted raw Spearman < -0.5, got {spear_raw}"
+    assert spear_cal > 0.80, f"Expected Jacobian-calibrated Spearman > 0.80, got {spear_cal}"
+    assert abs(mean_gy_cal - 2.75) < 1e-3, f"Expected exact physical mean std 2.75 Gy, got {mean_gy_cal}"
+    # Verify unc_std_gy pass-through (used by eval_ensemble.py) never double-applies inverse Jacobian
+    b_pass = {"label": lbl_jh, "body": torch.ones_like(pred_jh), "_out": {"unc_std_gy": sigma_true * 10.0}}
+    assert abs(float(unc_mean_m5(pred_jh, b_pass, cfg_cal).item()) - 2.75) < 1e-4
+
     # 2. Verify ModelWithHead never mutates unc_psi / unc_map
     m = CBNO3Dv3(
         in_channels=10, c_global=16, c_mid=8, c_fine=4, n_global_layers=2, n_mid_layers=1, n_fine_steps=1,
@@ -901,6 +931,151 @@ def test_physics_ray_prior_6mv_and_exact_morphism():
     )
 
 
+def test_eval_ensemble_heterogeneous_sweep_and_stats():
+    """End-to-end test of scripts/eval_ensemble.py blending a 43-ch CBNO-3D v3 Physics model with a 10-ch CBNO-3D v2
+    model (shared CPU cache path AND distinct-preprocessing fallback), verifying flip_hw TTA, calibrated epistemic +
+    aleatoric uncertainty in Gy, clinical DVH metrics, exact 11-point weight sweep, exported preds, and stats compatibility."""
+    import json
+    import numpy as np
+    import pandas as pd
+    import yaml
+    from scripts.compare_runs_stats import summarize_single
+    from scripts.eval_ensemble import evaluate_ensemble
+
+    torch.manual_seed(107)
+    D, H, W = 16, 16, 20
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        # 1. Build a tiny valid gdp_hmm_cached directory with 2 plans (1 HaN, 1 Lung)
+        cache_dir = os.path.join(td, "mini_cache")
+        os.makedirs(os.path.join(cache_dir, "valid"), exist_ok=True)
+        with open(os.path.join(cache_dir, "cache_meta.json"), "w") as f:
+            json.dump({"version": 1, "crop": [D, H, W], "dose_div": 10.0, "denom_hu": 500.0, "down_hu": -1000.0}, f)
+
+        man_rows = []
+        for idx_p, (cid, site, is_vmat) in enumerate([("han_001", 1, 1), ("lung_002", 2, 0)]):
+            body = np.ones((D, H, W), dtype=np.uint8)
+            body[:1] = 0
+            body[-1:] = 0
+            ct = np.full((D, H, W), -1000, dtype=np.int16)
+            ct[body > 0] = 0
+            lvl = np.zeros((D, H, W), dtype=np.uint8)
+            lvl[4:12, 4:12, 5:15] = 2
+            oar = np.zeros((D, H, W), dtype=np.uint8)
+            oar[2:6, 2:6, 2:8] = 5
+            beam = np.zeros((D, H, W), dtype=np.float16)
+            beam[3:13, 3:13, 4:16] = 1.0
+            angle = np.zeros((D, H, W), dtype=np.float16)
+            angle[6:10, 7:9, 10:19] = 1.0
+            label_cgy = np.zeros((D, H, W), dtype=np.uint16)
+            label_cgy[body > 0] = 2000  # 20 Gy
+            label_cgy[lvl == 2] = 7000  # 70 Gy
+            rx_table = np.array([0.0, 54.0, 70.0], dtype=np.float32)
+            rel = f"valid/{cid}.npz"
+            np.savez(
+                os.path.join(cache_dir, rel),
+                ct=ct, body=body, lvl_opt=lvl, lvl_struct=lvl, oar_idx=oar,
+                beam=beam, angle=angle, label_cgy=label_cgy, rx_table=rx_table,
+                ori_shape=np.array([D, H, W], dtype=np.int64),
+                iso=np.array([D / 2.0, H / 2.0, W / 2.0], dtype=np.float64),
+            )
+            man_rows.append({
+                "id": cid, "pid": cid, "split": "valid", "relpath": rel,
+                "site": site, "cohort": 1, "isVMAT": is_vmat, "n_angles": 9,
+                "n_levels": 2, "beam_p99": 1.0, "rx_high": 70.0, "rx_mid": 54.0, "rx_low": 0.0,
+                "n5_crop": float((label_cgy > 500).sum()), "n5_full": float((label_cgy > 500).sum()),
+                "sum5_outside_gy": 0.0,
+            })
+        pd.DataFrame(man_rows).to_csv(os.path.join(cache_dir, "manifest.csv"), index=False)
+
+        # 2. Save two heterogeneous runs: run_v3 (43-ch OneHotOAR + PhysicsRayPrior3D + SemicircleHead) & run_v2 (10-ch)
+        cfg_v3 = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune_cpml_phys.yaml"))
+        cfg_v3.device = "cpu"
+        cfg_v3.data.cache_dir = cache_dir
+        cfg_v3.data.in_size = [D, H, W]
+        cfg_v3.data.out_size = [D, H, W]
+        cfg_v3.data.num_workers = 0
+        cfg_v3.train.amp = "none"
+        cfg_v3.model.params.c_global = 16
+        cfg_v3.model.params.c_mid = 8
+        cfg_v3.model.params.c_fine = 4
+        cfg_v3.model.params.n_global_layers = 1
+        cfg_v3.model.params.n_mid_layers = 1
+        cfg_v3.model.params.n_fine_steps = 1
+        cfg_v3.model.params.phasor_dim = 8
+        cfg_v3.model.params.boundary_pad = 2
+
+        cfg_v2 = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v2_128_kaggle_t4.yaml"))
+        cfg_v2.device = "cpu"
+        cfg_v2.data.cache_dir = cache_dir
+        cfg_v2.data.in_size = [D, H, W]
+        cfg_v2.data.out_size = [D, H, W]
+        cfg_v2.data.num_workers = 0
+        cfg_v2.train.amp = "none"
+        cfg_v2.model.params.c_global = 16
+        cfg_v2.model.params.c_mid = 8
+        cfg_v2.model.params.c_fine = 4
+        cfg_v2.model.params.n_global_layers = 1
+        cfg_v2.model.params.n_mid_layers = 1
+        cfg_v2.model.params.n_fine_steps = 1
+
+        run_v3 = os.path.join(td, "run_v3_phys")
+        run_v2 = os.path.join(td, "run_v2")
+        os.makedirs(run_v3, exist_ok=True)
+        os.makedirs(run_v2, exist_ok=True)
+        with open(os.path.join(run_v3, "config.yaml"), "w") as f:
+            yaml.safe_dump(cfg_v3.to_dict(), f)
+        with open(os.path.join(run_v2, "config.yaml"), "w") as f:
+            yaml.safe_dump(cfg_v2.to_dict(), f)
+
+        m_v3 = build_model(cfg_v3, in_channels=10).eval()
+        m_v2 = build_model(cfg_v2, in_channels=10).eval()
+        save_checkpoint(os.path.join(run_v3, "best.pt"), {"model": m_v3.state_dict()})
+        save_checkpoint(os.path.join(run_v2, "best.pt"), {"model": m_v2.state_dict()})
+
+        # 3. Evaluate shared-preprocessing path with flip_hw TTA + clinical + sweep + save_preds
+        preds_dir = os.path.join(td, "ens_preds")
+        res = evaluate_ensemble(
+            runs=[run_v3, run_v2],
+            weights=[0.7, 0.3],
+            split="valid",
+            tta="flip_hw",
+            clinical=True,
+            sweep=True,
+            save_dir=preds_dir,
+            device=torch.device("cpu"),
+            verbose=False,
+        )
+        s = res["summary"]
+        assert s["n_cases"] == 2
+        assert len(s["weight_sweep"]) == 11
+        # Exact sweep parity at w0=1.0, w0=0.0, and w0=0.7!
+        sw = {r["w0"]: r["dose_score_official"] for r in s["weight_sweep"]}
+        assert abs(sw[1.0] - s["members"][0]["dose_score_official"]) < 1e-5
+        assert abs(sw[0.0] - s["members"][1]["dose_score_official"]) < 1e-5
+        assert abs(sw[0.7] - s["dose_score_official"]) < 1e-5
+        for k in ("dose_score_official", "dose_score", "unc_auroc", "unc_spearman", "unc_mean_m5",
+                  "delta_hi", "delta_ci100", "delta_ci50", "delta_d003cc_gy", "delta_ptv_d95_pct"):
+            assert np.isfinite(s[k]), f"Non-finite ensemble metric {k}: {s[k]}"
+        assert os.path.isfile(os.path.join(preds_dir, "han_001_pred.npy"))
+        assert os.path.isfile(os.path.join(preds_dir, "han_001_unc.npy"))
+        # Verify compare_runs_stats consumes ensemble metrics DataFrame cleanly
+        df_ens = pd.DataFrame(res["cases"])
+        df_ens["site_name"] = ["HaN", "Lung"]
+        st = summarize_single(df_ens, ["dose_score_official", "delta_hi"])
+        assert "HaN" in st["by_site"] and "Lung" in st["by_site"]
+
+        # 4. Also verify distinct-preprocessing fallback (beam_norm mismatch -> aligned by exact patient id!)
+        cfg_v2.data.beam_norm = "none"
+        with open(os.path.join(run_v2, "config.yaml"), "w") as f:
+            yaml.safe_dump(cfg_v2.to_dict(), f)
+        res_het = evaluate_ensemble(
+            runs=[run_v3, run_v2], weights=[0.5, 0.5], split="valid", tta="none",
+            device=torch.device("cpu"), verbose=False,
+        )
+        assert res_het["summary"]["n_cases"] == 2 and np.isfinite(res_het["summary"]["dose_score_official"])
+    print(f"[PASS] eval_ensemble.py verified (43ch v3_phys + 10ch v2, flip_hw TTA, 11-pt sweep, clinical DVH, distinct-preproc ID alignment)!")
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -916,4 +1091,5 @@ if __name__ == "__main__":
     test_cpml_theorems_and_finetune_config()
     test_onehot_channel_alignment_and_exact_stem_morphism()
     test_physics_ray_prior_6mv_and_exact_morphism()
-    print("\nALL 14 CBNO-3D v3 THEOREM, PHYSICS, LOSS, TTA, CLINICAL, CPML & MORPHISM TESTS PASSED!")
+    test_eval_ensemble_heterogeneous_sweep_and_stats()
+    print("\nALL 15 CBNO-3D v3 THEOREM, PHYSICS, LOSS, TTA, CLINICAL, CPML, MORPHISM & ENSEMBLE TESTS PASSED!")

@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from ..metrics import METRICS
+from ..metrics.dose_score import calibrate_semicircle_std_gy
 from ..utils.postprocess import cropped2ori
 from ..utils.torch_utils import autocast_ctx, to_device
 
@@ -123,17 +124,30 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
             loss, _ = loss_fn(out, batch)
             loss_sum += float(loss) * bsz
         ids = batch["id"]
-        unc_map = out.get("unc_map")
+        unc_to_save = None
+        if save_dir:
+            if out.get("unc_std_gy") is not None:
+                unc_to_save = out["unc_std_gy"].float().clamp_min(0.0)
+            elif out.get("unc_map") is not None:
+                val_cfg = cfg.get("val", {}) or {}
+                opts_u = val_cfg.get("uncertainty", {}) or {}
+                if bool(opts_u.get("calibrate_jacobian", True)):
+                    mparams = (cfg.get("model", {}) or {}).get("params", {}) or {}
+                    gamma = float(opts_u.get("gamma", mparams.get("unc_gamma", 5.0)))
+                    div = float(cfg.data.get("dose_div_factor", 10))
+                    unc_to_save = calibrate_semicircle_std_gy(out["unc_map"], pred, gamma=gamma, div=div)
+                else:
+                    unc_to_save = out["unc_map"].float()
         for b in range(bsz):
             row = {"id": ids[b]}
             row.update({n: float(v[b]) for n, v in vals.items()})
             cases.append(row)
             if save_dir:
                 save_prediction(save_dir, ids[b], pred[b, 0], batch, b, cfg)
-                if unc_map is not None:
+                if unc_to_save is not None:
                     np.save(
                         os.path.join(save_dir, f"{ids[b]}_unc.npy"),
-                        unc_map[b, 0].detach().float().cpu().numpy().astype(np.float16),
+                        unc_to_save[b, 0].detach().float().cpu().numpy().astype(np.float16),
                     )
         n_cases += bsz
 

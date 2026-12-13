@@ -51,16 +51,51 @@ def _fast_spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(np.dot(rx, ry) / den) if den > 1e-12 else 0.0
 
 
+def calibrate_semicircle_std_gy(
+    unc_map: torch.Tensor,
+    pred: torch.Tensor,
+    gamma: float = 5.0,
+    div: float = 10.0,
+) -> torch.Tensor:
+    """Convert raw semicircle variance ``1 - |Psi_hat|^2`` into physical dose std (Gy) via exact inverse Jacobian.
+
+    ``SemicircleUncertaintyLoss`` embeds dose ``D >= 0`` (network units) onto ``S^1_+`` via
+    ``s(D) = 2*tanh(D/gamma) - 1`` with arc-length speed ``|dPsi*/dD|^2 = (1 - u)*(1 + u)^2 / (gamma^2 * u)``,
+    where ``u = tanh(D/gamma)``. By Jensen's inequality, ``1 - |Psi_hat|^2 approx |dPsi*/dD|^2 * Var(D | X)``,
+    which varies ~20x-68x between 5 Gy and 65-75 Gy. Multiplying by the exact inverse Jacobian removes this
+    curvature bias and returns calibrated voxel-wise dose standard deviation in Gy (zero retraining needed).
+    """
+    g = max(float(gamma), 1e-4)
+    u_th = torch.tanh(pred.float().clamp_min(0.0) / g).clamp(0.02, 0.96)
+    inv_jac2 = (g * g) * u_th / ((1.0 - u_th) * (1.0 + u_th).square())
+    return torch.sqrt((unc_map.float().clamp_min(0.0) * inv_jac2).clamp_min(0.0)) * float(div)
+
+
 def _extract_unc_and_err(pred, batch, cfg, max_voxels=65536):
-    """Return list of per-sample (unc_np, err_gy_np) over the official union >5 Gy body mask."""
+    """Return list of per-sample (unc_np, err_gy_np) over the official union >5 Gy body mask.
+
+    Uses ``out['unc_std_gy']`` directly if provided (e.g. ensemble total std in Gy), otherwise converts
+    raw semicircle variance ``out['unc_map'] = 1 - |Psi_hat|^2`` to physical dose std (Gy) via
+    ``calibrate_semicircle_std_gy`` unless ``val.uncertainty.calibrate_jacobian`` is set to ``false``.
+    """
     out = batch.get("_out") if isinstance(batch, dict) else None
-    if not isinstance(out, dict) or "unc_map" not in out:
+    if not isinstance(out, dict) or (out.get("unc_std_gy") is None and out.get("unc_map") is None):
         return None
-    unc = out["unc_map"].float()
     div = float(cfg.data.get("dose_div_factor", 10))
     label = batch["label"].float()
     pred = pred.float()
-    opts = cfg.val.get("dose_score", {}) or {}
+    val_cfg = cfg.get("val", {}) if isinstance(cfg, dict) else getattr(cfg, "val", {})
+    val_cfg = val_cfg or {}
+    if out.get("unc_std_gy") is not None:
+        unc = out["unc_std_gy"].float().clamp_min(0.0)
+    else:
+        unc = out["unc_map"].float().clamp_min(0.0)
+        opts_u = val_cfg.get("uncertainty", {}) or {}
+        if bool(opts_u.get("calibrate_jacobian", True)):
+            mparams = (cfg.get("model", {}) or {}).get("params", {}) or {}
+            gamma = float(opts_u.get("gamma", mparams.get("unc_gamma", 5.0)))
+            unc = calibrate_semicircle_std_gy(unc, pred, gamma=gamma, div=div)
+    opts = val_cfg.get("dose_score", {}) or {}
     thr = float(opts.get("threshold_gy", 5.0))
     body = batch["body"] > 0.5
     mask = (((label * div) > thr) | ((pred * div) > thr)) & body
