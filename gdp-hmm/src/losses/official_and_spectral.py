@@ -300,6 +300,65 @@ class SemicircleUncertaintyLoss(nn.Module):
             return (num / den).mean()
 
 
+@LOSSES.register("laplacian_uncertainty")
+class LaplacianUncertaintyLoss(nn.Module):
+    """Direct Heteroscedastic beta-Laplacian NLL Loss for calibrated voxel-wise MAE uncertainty in linear dose units.
+
+    Supervises ``unc_lap = [pred.detach(), log_b]`` (B, 2, D, H, W) strictly in fp32:
+        L(log_b; r) = sg(b^beta) * (r * exp(-log_b) + log_b),    r = |target - pred.detach()|,  b = exp(log_b)
+
+    Properties:
+      - Strictly convex in log_b with exact Bayes optimum b* = E[|D - D_hat| | X] directly in network dose units
+        (for any beta >= 0; beta=0.5 prevents low-error voxels from dominating penumbra gradients, Seitzer et al. 2022).
+      - Zero D=0 semicircle cusp and zero tanh Jacobian distortion across 5-75 Gy.
+      - Focuses on the exact official union >5 Gy body mask (plus small ``bg_weight`` inside body <5 Gy).
+    """
+
+    def __init__(
+        self,
+        beta: float = 0.5,
+        threshold: float = 0.5,
+        bg_weight: float = 0.05,
+        min_log_sigma: float = -4.5,
+        max_log_sigma: float = 2.0,
+        **_unused,
+    ):
+        super().__init__()
+        self.beta = float(beta)
+        self.threshold = float(threshold)
+        self.bg_weight = float(bg_weight)
+        self.min_log_sigma = float(min_log_sigma)
+        self.max_log_sigma = float(max_log_sigma)
+
+    def forward(self, unc_lap, target, batch=None):
+        with torch.autocast(device_type=unc_lap.device.type, enabled=False):
+            d_hat = unc_lap[:, 0:1].float().detach()
+            log_b = unc_lap[:, 1:2].float().clamp(self.min_log_sigma, self.max_log_sigma)
+            t = target.float()
+            if d_hat.shape[-3:] != t.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, d_hat.shape[-3:])
+
+            err = (t - d_hat).abs()
+            nll = err * torch.exp(-log_b) + log_b
+            if self.beta > 0.0:
+                nll = nll * torch.exp(log_b.detach() * self.beta)
+
+            if isinstance(batch, dict) and "body" in batch:
+                body_raw = batch["body"]
+                if body_raw.shape[-3:] != d_hat.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(body_raw.float(), d_hat.shape[-3:]) > 0.5).float()
+                else:
+                    body = (body_raw > 0.5).float()
+            else:
+                body = torch.ones_like(t)
+
+            m5 = (((t > self.threshold) | (d_hat > self.threshold)) & (body > 0.5)).float()
+            w = m5 + self.bg_weight * (body - m5).clamp_min(0.0)
+            num = (nll * w).flatten(1).sum(1)
+            den = w.flatten(1).sum(1).clamp_min(1.0)
+            return (num / den).mean()
+
+
 def _central_diff_fast(x: torch.Tensor, dim: int) -> torch.Tensor:
     """Exact replicate-padded 3D central finite difference along spatial dim (2=D, 3=H, 4=W) without full-volume pad copy."""
     n = x.size(dim)

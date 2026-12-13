@@ -369,6 +369,7 @@ def test_all_ofat_modes_ddp_grads_and_configs():
         "cbno3d_v3_finetune.yaml",
         "cbno3d_v3_finetune_cpml.yaml",
         "cbno3d_v3_finetune_cpml_phys.yaml",
+        "v3_phys_unc_probe.yaml",
     ]
     for yname in ofat_yamls:
         cfg = load_config(str(yaml_dir / yname))
@@ -1076,6 +1077,146 @@ def test_eval_ensemble_heterogeneous_sweep_and_stats():
     print(f"[PASS] eval_ensemble.py verified (43ch v3_phys + 10ch v2, flip_hw TTA, 11-pt sweep, clinical DVH, distinct-preproc ID alignment)!")
 
 
+def test_laplacian_uncertainty_probe_and_tta():
+    """Verify beta-Laplacian NLL exact Bayes optimum across 5 Gy bath / 35 Gy penumbra / 70 Gy PTV (AUROC=1.0,
+    zero D=0 cusp & zero 70 Gy Jacobian distortion), exact bit-identical frozen-backbone probing from a 43-ch
+    v3_phys checkpoint, and Law-of-Total-Variance flip_hw TTA."""
+    from src.engine.evaluator import evaluate
+    from src.losses.official_and_spectral import LaplacianUncertaintyLoss
+    from src.models.cbno3d_v3 import LaplacianUncertaintyHead3D
+
+    torch.manual_seed(131)
+    # 1. Exact Bayes-optimal MAE recovery across 3 clinical dose regimes:
+    #    Left  (5 Gy bath)      -> true MAE = 1.0 Gy (0.10 net)
+    #    Mid   (35 Gy penumbra) -> true MAE = 4.5 Gy (0.45 net)   <-- high-error target!
+    #    Right (70 Gy PTV)      -> true MAE = 1.2 Gy (0.12 net)   <-- high dose, LOW error!
+    pred = torch.empty((1, 1, 8, 8, 12))
+    pred[:, :, :, :, 0:4] = 0.5   # 5 Gy
+    pred[:, :, :, :, 4:8] = 3.5   # 35 Gy
+    pred[:, :, :, :, 8:12] = 7.0  # 70 Gy
+    true_mae = torch.empty_like(pred)
+    true_mae[:, :, :, :, 0:4] = 0.10
+    true_mae[:, :, :, :, 4:8] = 0.45
+    true_mae[:, :, :, :, 8:12] = 0.12
+
+    log_b = torch.full((1, 1, 8, 8, 12), -1.6, requires_grad=True)
+    loss_fn = LaplacianUncertaintyLoss(beta=0.5, threshold=0.5, bg_weight=0.05)
+    opt = torch.optim.Adam([log_b], lr=0.12)
+    body = torch.ones_like(pred)
+    for step in range(220):
+        opt.zero_grad()
+        sign = 1.0 if (step % 2 == 0) else -1.0
+        tgt = (pred + sign * true_mae).clamp_min(0.0)
+        unc_lap = torch.cat([pred, log_b], dim=1)
+        loss = loss_fn(unc_lap, tgt, {"body": body})
+        loss.backward()
+        opt.step()
+
+    with torch.no_grad():
+        b_gy = torch.exp(log_b) * 10.0
+        m_bath = float(b_gy[:, :, :, :, 0:4].mean())
+        m_pen  = float(b_gy[:, :, :, :, 4:8].mean())
+        m_ptv  = float(b_gy[:, :, :, :, 8:12].mean())
+        assert abs(m_bath - 1.0) < 0.08, f"5 Gy bath MAE mismatch: {m_bath:.3f} vs 1.00 Gy"
+        assert abs(m_pen  - 4.5) < 0.15, f"35 Gy penumbra MAE mismatch: {m_pen:.3f} vs 4.50 Gy"
+        assert abs(m_ptv  - 1.2) < 0.08, f"70 Gy PTV MAE mismatch: {m_ptv:.3f} vs 1.20 Gy"
+
+        tgt_eval = pred + true_mae
+        ev_b = {"label": tgt_eval, "body": body, "_out": {"unc_sigma": torch.exp(log_b)}}
+        cfg_d = Config({"data": {"dose_div_factor": 10}, "val": {"uncertainty": {"error_threshold_gy": 3.0}}})
+        auroc = float(unc_auroc(pred, ev_b, cfg_d).item())
+        spear = float(unc_spearman(pred, ev_b, cfg_d).item())
+        assert auroc > 0.99, f"Expected Laplacian unc_auroc > 0.99, got {auroc}"
+        assert spear > 0.85, f"Expected Laplacian unc_spearman > 0.85, got {spear}"
+
+    # 2. End-to-end frozen probe transfer: 43-ch v3_phys (semicircle) best.pt -> v3_phys_unc_probe (laplacian)!
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        cfg_src = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "cbno3d_v3_finetune_cpml_phys.yaml"))
+        cfg_src.model.params.c_global = 16
+        cfg_src.model.params.c_mid = 8
+        cfg_src.model.params.c_fine = 4
+        cfg_src.model.params.n_global_layers = 1
+        cfg_src.model.params.n_mid_layers = 1
+        cfg_src.model.params.n_fine_steps = 1
+        cfg_src.model.params.phasor_dim = 8
+        cfg_src.model.params.boundary_pad = 2
+        src_m = build_model(cfg_src, in_channels=10).eval()
+        src_ckpt = os.path.join(td, "v3_phys_best.pt")
+        save_checkpoint(src_ckpt, {"model": src_m.state_dict()})
+
+        b_test = _tiny_batch(bs=1, shape=(16, 16, 20))
+        with torch.no_grad():
+            pred_before = src_m(b_test)["pred"].clone()
+
+        cfg_pr = load_config(str(ROOT / "configs" / "experiments" / "fyp2" / "v3_phys_unc_probe.yaml"))
+        cfg_pr.device = "cpu"
+        cfg_pr.output_root = td
+        cfg_pr.exp_name = "lap_probe"
+        cfg_pr.data = Config({
+            "name": "synthetic", "n_train": 2, "n_val": 1, "size": [16, 16, 16],
+            "in_channels": 10, "num_workers": 0, "dose_div_factor": 10,
+            "oar_mode": "onehot", "n_oar_classes": 30, "physics_prior": True,
+        })
+        cfg_pr.model.params.c_global = 16
+        cfg_pr.model.params.c_mid = 8
+        cfg_pr.model.params.c_fine = 4
+        cfg_pr.model.params.n_global_layers = 1
+        cfg_pr.model.params.n_mid_layers = 1
+        cfg_pr.model.params.n_fine_steps = 1
+        cfg_pr.model.params.phasor_dim = 8
+        cfg_pr.model.params.boundary_pad = 2
+        cfg_pr.train.epochs = 1
+        cfg_pr.train.max_epochs_this_run = 1
+        cfg_pr.train.batch_size = 1
+        cfg_pr.train.amp = "none"
+        cfg_pr.train.init_from = src_ckpt
+
+        # Synthetic batch lacks oar_idx for OneHotOAR; verify Trainer._init_from_checkpoint + manual 2-step frozen probe on real _tiny_batch!
+        pr_m = build_model(cfg_pr, in_channels=10)
+        assert isinstance(pr_m.net.net.net.unc_head, LaplacianUncertaintyHead3D)
+        dt = Trainer.__new__(Trainer)
+        dt.cfg = cfg_pr
+        dt.raw_model = pr_m
+        dt.is_main = False
+        dt._init_from_checkpoint(src_ckpt)
+        dt._apply_trainable_prefixes(["unc_head"])
+        bb_before = {k: v.detach().clone() for k, v in pr_m.named_parameters() if "unc_head" not in k}
+        uh_before = {k: v.detach().clone() for k, v in pr_m.named_parameters() if "unc_head" in k}
+
+        opt_pr = torch.optim.Adam([p for p in pr_m.parameters() if p.requires_grad], lr=1e-2)
+        pr_m.train()
+        for _ in range(2):
+            opt_pr.zero_grad()
+            out_pr = pr_m(b_test)
+            lp = loss_fn(out_pr["unc_lap"], b_test["label"], b_test)
+            assert torch.isfinite(lp), f"Non-finite Laplacian probe loss: {lp}"
+            lp.backward()
+            opt_pr.step()
+
+        pr_m.eval()
+        with torch.no_grad():
+            pred_after = pr_m(b_test)["pred"]
+        pred_diff = float((pred_after - pred_before).abs().max().item())
+        assert pred_diff < 1e-6, f"Frozen Laplacian probe altered backbone pred! max_diff={pred_diff}"
+        for k, v in pr_m.named_parameters():
+            if "unc_head" not in k:
+                assert torch.equal(v.detach(), bb_before[k]), f"Frozen param mutated: {k}"
+        assert any((v.detach() - uh_before[k]).abs().max().item() > 0.0 for k, v in pr_m.named_parameters() if "unc_head" in k)
+
+        # Verify Law-of-Total-Variance flip_hw TTA evaluation with unc_sigma
+        res_tta = evaluate(
+            pr_m, [b_test], cfg_pr, torch.device("cpu"),
+            ["dose_score_official", "unc_auroc", "unc_spearman", "unc_mean_m5", "unc_p95_m5"],
+            tta="flip_hw",
+        )
+        for mk, mv in res_tta["mean"].items():
+            assert torch.isfinite(torch.tensor(mv)), f"Non-finite Laplacian TTA metric {mk}: {mv}"
+    print(
+        f"[PASS] Laplacian NLL Probe verified (5Gy={m_bath:.2f}/35Gy={m_pen:.2f}/70Gy={m_ptv:.2f} Gy, "
+        f"AUROC={auroc:.3f}, Spear={spear:.3f}, frozen pred diff={pred_diff:.1e})!"
+    )
+
+
 if __name__ == "__main__":
     test_v2_v3_exact_compatibility()
     test_vectorized_geud_exact_equivalence()
@@ -1092,4 +1233,5 @@ if __name__ == "__main__":
     test_onehot_channel_alignment_and_exact_stem_morphism()
     test_physics_ray_prior_6mv_and_exact_morphism()
     test_eval_ensemble_heterogeneous_sweep_and_stats()
-    print("\nALL 15 CBNO-3D v3 THEOREM, PHYSICS, LOSS, TTA, CLINICAL, CPML, MORPHISM & ENSEMBLE TESTS PASSED!")
+    test_laplacian_uncertainty_probe_and_tta()
+    print("\nALL 16 CBNO-3D v3 THEOREM, PHYSICS, LOSS, TTA, CLINICAL, CPML, MORPHISM, ENSEMBLE & LAPLACIAN PROBE TESTS PASSED!")

@@ -79,7 +79,9 @@ def _extract_unc_and_err(pred, batch, cfg, max_voxels=65536):
     ``calibrate_semicircle_std_gy`` unless ``val.uncertainty.calibrate_jacobian`` is set to ``false``.
     """
     out = batch.get("_out") if isinstance(batch, dict) else None
-    if not isinstance(out, dict) or (out.get("unc_std_gy") is None and out.get("unc_map") is None):
+    if not isinstance(out, dict) or (
+        out.get("unc_std_gy") is None and out.get("unc_sigma") is None and out.get("unc_map") is None
+    ):
         return None
     div = float(cfg.data.get("dose_div_factor", 10))
     label = batch["label"].float()
@@ -88,6 +90,8 @@ def _extract_unc_and_err(pred, batch, cfg, max_voxels=65536):
     val_cfg = val_cfg or {}
     if out.get("unc_std_gy") is not None:
         unc = out["unc_std_gy"].float().clamp_min(0.0)
+    elif out.get("unc_sigma") is not None:
+        unc = out["unc_sigma"].float().clamp_min(0.0) * div
     else:
         unc = out["unc_map"].float().clamp_min(0.0)
         opts_u = val_cfg.get("uncertainty", {}) or {}

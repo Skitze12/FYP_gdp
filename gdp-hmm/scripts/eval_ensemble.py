@@ -272,8 +272,13 @@ def evaluate_ensemble(
             member_off[k].append(float(m_off_fn(p_k_in0, batch0_dev, cfgs[0])[0].item()))
             member_leg[k].append(float(m_leg_fn(p_k_in0, batch0_dev, cfgs[0])[0].item()))
 
-            # Accumulate Jacobian-calibrated aleatoric variance in Gy^2 if member has semicircle uncertainty head
-            if out_k.get("unc_map") is not None:
+            # Accumulate aleatoric variance in Gy^2 (supports both direct Laplacian unc_sigma & Semicircle unc_map)
+            if out_k.get("unc_sigma") is not None:
+                sig_k = out_k["unc_sigma"].float().clamp_min(0.0) * divs[k]
+                v_k = sig_k.square() * float(w_arr[k])
+                alea_var_gy2_sum = v_k if alea_var_gy2_sum is None else (alea_var_gy2_sum + v_k)
+                alea_w_sum += float(w_arr[k])
+            elif out_k.get("unc_map") is not None:
                 sig_k = calibrate_semicircle_std_gy(out_k["unc_map"], pred_k_net, gamma=gammas[k], div=divs[k])
                 v_k = sig_k.square() * float(w_arr[k])
                 alea_var_gy2_sum = v_k if alea_var_gy2_sum is None else (alea_var_gy2_sum + v_k)

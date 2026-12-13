@@ -728,6 +728,80 @@ class SemicircleUncertaintyHead3D(nn.Module):
         return unc_psi, unc_map
 
 
+class LaplacianUncertaintyHead3D(nn.Module):
+    """Direct Heteroscedastic Laplacian NLL Uncertainty Head on /1 wavefield (~26K params, < 2 ms, < 1 GB frozen).
+
+    Eliminates both the D=0 semicircle cusp and tanh Jacobian curvature distortion by predicting log-scale
+    ``log_b = log(E[|D - D_hat| | X])`` directly in linear dose units from ``[pf_r, pf_i, pred, ||grad pred||, pred - psi0]``.
+    Outputs:
+      - ``unc_lap = [pred.detach(), log_b]`` (B, 2, D, H, W) in fp32 for ``LaplacianUncertaintyLoss``
+      - ``unc_sigma = exp(log_b)``           (B, 1, D, H, W) expected MAE in network units (multiply by dose_div -> Gy)
+    """
+
+    def __init__(
+        self,
+        c_fine: int,
+        hidden: int = 24,
+        detach_backbone: bool = True,
+        min_log_sigma: float = -4.5,
+        max_log_sigma: float = 2.0,
+    ):
+        super().__init__()
+        self.detach_backbone = bool(detach_backbone)
+        self.min_log_sigma = float(min_log_sigma)
+        self.max_log_sigma = float(max_log_sigma)
+        in_ch = 2 * int(c_fine) + 3
+        hid = int(hidden)
+        self.conv1 = nn.Conv3d(in_ch, hid, kernel_size=3, padding=1, bias=False)
+        self.gn1 = _gn(hid)
+        self.conv2 = nn.Conv3d(hid, hid, kernel_size=3, padding=1, bias=False)
+        self.gn2 = _gn(hid)
+        self.out_conv = nn.Conv3d(hid, 1, kernel_size=1, bias=True)
+        nn.init.normal_(self.out_conv.weight, 0.0, 0.01)
+        nn.init.constant_(self.out_conv.bias, math.log(0.20))  # ~2.0 Gy initial predicted MAE
+
+    @staticmethod
+    def _grad_mag(x: torch.Tensor) -> torch.Tensor:
+        """Fast replicate-boundary 3D gradient magnitude ||grad(x)||_2 (highlights steep penumbra & OAR cliffs)."""
+        dz = F.pad(x, (0, 0, 0, 0, 1, 1), mode="replicate")
+        dz = 0.5 * (dz[:, :, 2:, :, :] - dz[:, :, :-2, :, :])
+        dy = F.pad(x, (0, 0, 1, 1, 0, 0), mode="replicate")
+        dy = 0.5 * (dy[:, :, :, 2:, :] - dy[:, :, :, :-2, :])
+        dx = F.pad(x, (1, 1, 0, 0, 0, 0), mode="replicate")
+        dx = 0.5 * (dx[:, :, :, :, 2:] - dx[:, :, :, :, :-2])
+        return torch.log1p(torch.sqrt(dz.square() + dy.square() + dx.square() + 1e-8))
+
+    def forward(
+        self,
+        pf_r: torch.Tensor,
+        pf_i: torch.Tensor,
+        pred: torch.Tensor,
+        psi0: torch.Tensor = None,
+        conv_dtype=None,
+    ):
+        if self.detach_backbone:
+            pf_r, pf_i = pf_r.detach(), pf_i.detach()
+        pred_d = pred.detach().float()
+        p_norm = pred_d * (1.0 / 7.0)
+        g_mag = self._grad_mag(pred_d)
+        delta_p0 = (pred_d - psi0.detach().float()) * (1.0 / 7.0) if psi0 is not None else torch.zeros_like(pred_d)
+        feat = torch.cat([pf_r.float(), pf_i.float(), p_norm, g_mag, delta_p0], dim=1)
+
+        if conv_dtype is not None and conv_dtype != torch.float32:
+            with torch.autocast(device_type=feat.device.type, dtype=conv_dtype, enabled=True):
+                h = F.silu(self.gn1(self.conv1(feat)))
+                h = h + F.silu(self.gn2(self.conv2(h)))
+        else:
+            h = F.silu(self.gn1(self.conv1(feat)))
+            h = h + F.silu(self.gn2(self.conv2(h)))
+
+        with torch.autocast(device_type=feat.device.type, enabled=False):
+            log_sigma = self.out_conv(h.float()).clamp(self.min_log_sigma, self.max_log_sigma)
+            unc_sigma = torch.exp(log_sigma)
+            unc_lap = torch.cat([pred_d, log_sigma], dim=1)
+        return unc_lap, unc_sigma
+
+
 # ---------------------------------------------------------------------------
 # Bonus Mod 4: Invertible Mobius Dose-Style / Pareto Calibration Slider
 # ---------------------------------------------------------------------------
@@ -855,6 +929,7 @@ class CBNO3Dv3(nn.Module):
         checkpoint_mode: str = "fine",
         # --- Modular OFAT CPN-Net Crossover Switches (all default OFF -> exact v2 anchor!) ---
         use_semicircle_unc: bool = False,
+        unc_mode: str = "semicircle",
         unc_gamma: float = 5.0,
         unc_hidden: int = 16,
         detach_unc_backbone: bool = False,
@@ -879,6 +954,9 @@ class CBNO3Dv3(nn.Module):
         self.deep_supervision = bool(deep_supervision)
         self.use_coherent_primary = bool(use_coherent_primary)
         self.use_semicircle_unc = bool(use_semicircle_unc)
+        self.unc_mode = str(unc_mode).lower()
+        if self.unc_mode not in ("semicircle", "laplacian"):
+            raise ValueError(f"unc_mode must be semicircle|laplacian, got '{unc_mode}'")
         self.use_physical_spacing = bool(use_physical_spacing)
         self.ref_spacing_mm = float(ref_spacing_mm)
         self.return_born_psi = bool(return_born_psi)
@@ -1004,14 +1082,18 @@ class CBNO3Dv3(nn.Module):
         self.mid_readout = CoherentBornReadout3D(c_mid, mode=readout_mode) if self.deep_supervision else None
         self.global_readout = CoherentBornReadout3D(c_global, mode=readout_mode) if self.deep_supervision else None
 
-        # P3: Optional Parallel Semicircle Uncertainty Head (named ``unc_head`` for clean trainable_prefixes!)
-        self.unc_head = (
-            SemicircleUncertaintyHead3D(
-                c_fine=c_fine, hidden=unc_hidden, gamma=unc_gamma, detach_backbone=detach_unc_backbone
-            )
-            if self.use_semicircle_unc
-            else None
-        )
+        # P3: Optional Parallel Uncertainty Head (named ``unc_head`` for clean trainable_prefixes!)
+        if self.use_semicircle_unc:
+            if self.unc_mode == "laplacian":
+                self.unc_head = LaplacianUncertaintyHead3D(
+                    c_fine=c_fine, hidden=unc_hidden, detach_backbone=detach_unc_backbone
+                )
+            else:
+                self.unc_head = SemicircleUncertaintyHead3D(
+                    c_fine=c_fine, hidden=unc_hidden, gamma=unc_gamma, detach_backbone=detach_unc_backbone
+                )
+        else:
+            self.unc_head = None
 
     def _get_cond(self, batch, x):
         if isinstance(batch, dict) and "cond" in batch:
@@ -1191,10 +1273,15 @@ class CBNO3Dv3(nn.Module):
                     pred_g = self.global_readout.forward_ri(pg_r, pg_i, psi0=psi0_g, conv_dtype=conv_dtype)
                     out["pred_global"] = crop_to(pred_g, glob_orig)
 
-        # 6. P3 Parallel Semicircle Uncertainty Head (outside backbone_ctx so frozen-backbone probe trains cleanly!)
+        # 6. P3 Parallel Uncertainty Head (outside backbone_ctx so frozen-backbone probe trains cleanly!)
         if self.unc_head is not None:
-            unc_psi, unc_map = self.unc_head(pf_r, pf_i, pred_pad, conv_dtype=conv_dtype)
-            out["unc_psi"] = crop_to(unc_psi, orig_size)
-            out["unc_map"] = crop_to(unc_map, orig_size)
+            if self.unc_mode == "laplacian":
+                unc_lap, unc_sigma = self.unc_head(pf_r, pf_i, pred_pad, psi0=psi0_f, conv_dtype=conv_dtype)
+                out["unc_lap"] = crop_to(unc_lap, orig_size)
+                out["unc_sigma"] = crop_to(unc_sigma, orig_size)
+            else:
+                unc_psi, unc_map = self.unc_head(pf_r, pf_i, pred_pad, conv_dtype=conv_dtype)
+                out["unc_psi"] = crop_to(unc_psi, orig_size)
+                out["unc_map"] = crop_to(unc_map, orig_size)
 
         return out

@@ -67,6 +67,8 @@ def _forward_with_tta(model, batch, device, amp, views):
             return model(batch)
 
     acc = {}
+    pred_sq_sum = None
+    unc_sig_sq_sum = None
     first_out = None
     inv_n = 1.0 / float(len(views))
     for dims in views:
@@ -80,13 +82,25 @@ def _forward_with_tta(model, batch, device, amp, views):
         for k, v in o.items():
             if not torch.is_tensor(v):
                 continue
-            if k == "pred" or k.startswith("pred_") or k in ("unc_map", "unc_psi"):
+            if k == "pred" or k.startswith("pred_") or k in ("unc_map", "unc_psi", "unc_sigma"):
                 vt = torch.flip(v.float(), dims=dims) if (dims and v.ndim >= 4) else v.float()
-                acc[k] = vt if k not in acc else (acc[k] + vt)
+                if k == "unc_sigma":
+                    v2 = vt.square()
+                    unc_sig_sq_sum = v2 if unc_sig_sq_sum is None else (unc_sig_sq_sum + v2)
+                else:
+                    acc[k] = vt if k not in acc else (acc[k] + vt)
+                    if k == "pred":
+                        p2 = vt.square()
+                        pred_sq_sum = p2 if pred_sq_sum is None else (pred_sq_sum + p2)
 
     merged = dict(first_out)
     for k, v_sum in acc.items():
         merged[k] = v_sum * inv_n
+    # Exact Law of Total Variance across TTA views for direct Laplacian scale head: sqrt(E[sigma^2] + Var(pred))
+    if unc_sig_sq_sum is not None:
+        alea2 = unc_sig_sq_sum * inv_n
+        epi2 = (pred_sq_sum * inv_n - merged["pred"].square()).clamp_min(0.0) if pred_sq_sum is not None else 0.0
+        merged["unc_sigma"] = torch.sqrt((alea2 + epi2).clamp_min(0.0))
     # Exact Jensen total uncertainty: averaging semicircle vectors Psi_hat across views captures aleatoric + view epistemic variance
     if "unc_psi" in merged and merged["unc_psi"].ndim == 5 and merged["unc_psi"].shape[1] == 2:
         psi = merged["unc_psi"]
@@ -128,6 +142,9 @@ def evaluate(model, loader, cfg, device, metric_names, loss_fn=None, amp="none",
         if save_dir:
             if out.get("unc_std_gy") is not None:
                 unc_to_save = out["unc_std_gy"].float().clamp_min(0.0)
+            elif out.get("unc_sigma") is not None:
+                div = float(cfg.data.get("dose_div_factor", 10))
+                unc_to_save = out["unc_sigma"].float().clamp_min(0.0) * div
             elif out.get("unc_map") is not None:
                 val_cfg = cfg.get("val", {}) or {}
                 opts_u = val_cfg.get("uncertainty", {}) or {}
