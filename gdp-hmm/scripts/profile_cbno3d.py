@@ -23,10 +23,12 @@ from src.losses.official_and_spectral import (
     OfficialMetric1Loss,
     SemicircleUncertaintyLoss,
     UCLAEdgeGradientLoss,
+    UCLAMaskedWeightedL1Loss,
 )
 from src.models.cbno3d import CBNO3D
 from src.models.cbno3d_v2 import CBNO3Dv2
 from src.models.cbno3d_v3 import CBNO3Dv3
+from src.models.cbno3d_v4 import CBNO3Dv4
 from src.models.head import OneHotOAR
 from src.models.physics_prior import PhysicsRayPrior3D
 from src.utils.torch_utils import count_params
@@ -89,6 +91,43 @@ def sync():
 
 
 def _build(model_name: str, mode: str, args):
+    if model_name == "cbno3d_v4":
+        extra = 33  # 30 lossless binary OARs + 4 open-set roles - 1
+        n_phys = 4
+        m = CBNO3Dv4(
+            in_channels=10 + extra + n_phys,
+            anat_channels=5 + extra,
+            body_channel=3 + extra,
+            beam_channel=5 + extra,
+            ray_channel=10 + extra + 1,
+            c_global=80,
+            c_mid=36,
+            c_fine=16,
+            n_global_layers=4,
+            n_mid_layers=3,
+            n_fine_steps=2,
+            groups_global=1,
+            groups_mid=1,
+            groups_fine=1,
+            fine_kernel_size=5,
+            fine_expand=2,
+            mid_local_kernel=5,
+            mid_channel_mix=True,
+            use_channel_mix=True,
+            use_coherent_primary=True,
+            boundary_mode="pml",
+            boundary_pad=4,
+            phasor_mode="open_set_graph",
+            phasor_dim=32,
+            has_open_set_roles=True,
+            use_se_potential=True,
+            return_born_psi=True,
+            use_unc_head=False,
+            checkpoint_mode=mode,
+        )
+        m = OneHotOAR(m, n_classes=30, open_set_roles=True, oar_id_dropout=0.15)
+        m = PhysicsRayPrior3D(m)
+        return m
     if model_name == "cbno3d_v3":
         preset_kw = dict(V3_PRESETS[args.v3_preset])
         use_onehot = args.v3_preset in ("finetune", "finetune_cpml", "finetune_cpml_phys")
@@ -165,15 +204,17 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
     body = torch.ones((bs, 1, 128, 128, 208), device=dev)
     ptv_lvl = torch.randint(0, 4, (bs, 128, 128, 208), device=dev, dtype=torch.uint8)
     oar_idx = torch.randint(0, 25, (bs, 128, 128, 208), device=dev, dtype=torch.uint8)
+    oar_bits = torch.randint(0, 1 << 20, (bs, 128, 128, 208), device=dev, dtype=torch.int32)
     tgt = torch.rand((bs, 1, 128, 128, 208), device=dev) * 5.0
 
     m = _build(model_name, mode, args).to(dev)
     n_params = count_params(m) / 1e6
     fft_loss = ComplexFFTLoss().to(dev)
     m1_loss = OfficialMetric1Loss().to(dev)
-    geud_loss = GEUDMomentLoss().to(dev)
+    geud_loss = GEUDMomentLoss(moments=(1, 2, 10) if model_name == "cbno3d_v4" else (1, 2, 6)).to(dev)
     unc_loss = SemicircleUncertaintyLoss().to(dev)
     ucla_loss = UCLAEdgeGradientLoss().to(dev)
+    mwl1_loss = UCLAMaskedWeightedL1Loss().to(dev)
     cpml_loss = ComplexIsodosePhasorLoss().to(dev)
     mad_loss = MadelungGaugeLoss().to(dev)
     opt_params = [p for p in m.parameters() if p.requires_grad]
@@ -186,12 +227,25 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
     use_amp = (dev.type == "cuda") and (amp_mode in ("fp16", "bf16"))
     scaler = torch.amp.GradScaler("cuda") if (dev.type == "cuda" and amp_mode == "fp16") else None
     batch = {"data": x, "cond": cond, "spacing": spacing, "body": body, "ptv_lvl": ptv_lvl, "oar_idx": oar_idx}
+    if model_name == "cbno3d_v4":
+        batch["oar_bits"] = oar_bits
 
     def _step():
         opt.zero_grad(set_to_none=True)
         with torch.autocast(dev.type, dtype=amp_dtype, enabled=use_amp):
             out = m(batch)
-        if model_name == "cbno3d_v3" and args.v3_preset == "p3_probe":
+        if model_name == "cbno3d_v4":
+            loss = (
+                m1_loss(out["pred"], tgt, batch)
+                + 0.60 * mwl1_loss(out["pred"], tgt, batch)
+                + 0.06 * geud_loss(out["pred"], tgt, batch)
+                + 1.00 * ucla_loss(out["pred"], tgt, batch)
+                + 0.25 * cpml_loss(out["pred"], tgt, batch)
+                + 0.02 * mad_loss(out["born_psi"], tgt, batch)
+                + 0.20 * m1_loss(out["pred_mid"], tgt, batch)
+                + 0.10 * m1_loss(out["pred_global"], tgt, batch)
+            )
+        elif model_name == "cbno3d_v3" and args.v3_preset == "p3_probe":
             loss = unc_loss(out["unc_psi"], tgt, batch)
         elif model_name == "cbno3d_v3" and args.v3_preset in ("finetune_cpml", "finetune_cpml_phys"):
             loss = (
@@ -265,7 +319,7 @@ def _bench_single(model_name: str, mode: str, args, iters: int = 3):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--model", default="cbno3d_v2", choices=("cbno3d", "cbno3d_v2", "cbno3d_v3"))
+    p.add_argument("--model", default="cbno3d_v2", choices=("cbno3d", "cbno3d_v2", "cbno3d_v3", "cbno3d_v4"))
     p.add_argument("--v3-preset", default="full", choices=tuple(V3_PRESETS.keys()))
     p.add_argument("--amp", default="fp16", choices=("fp16", "bf16", "none"))
     p.add_argument("--modes", nargs="+", default=None)
@@ -289,7 +343,7 @@ def main():
             print(f"\n=== {args.model} | bs={args.bs} | amp={args.amp} | checkpoint_mode={args.single_mode} === OOM: {e}")
         return
 
-    modes = args.modes or (["fine", "mid", "none"] if args.model in ("cbno3d_v2", "cbno3d_v3") else ["all", "half", "fine"])
+    modes = args.modes or (["fine", "mid", "none"] if args.model in ("cbno3d_v2", "cbno3d_v3", "cbno3d_v4") else ["all", "half", "fine"])
     for mode in modes:
         cmd = [
             sys.executable, __file__,

@@ -1,6 +1,7 @@
 import torch.nn as nn
 
 from ..utils.registry import MODELS
+from ._utils import crop_to, pad_to_multiple
 
 
 @MODELS.register("mednext")
@@ -33,7 +34,22 @@ class MedNeXtWrapper(nn.Module):
             self.net.outside_block_checkpointing = True
 
     def forward(self, batch):
-        out = self.net(batch["data"] if isinstance(batch, dict) else batch)
+        x = batch["data"] if isinstance(batch, dict) else batch
+        orig_size = x.shape[-3:]
+        need_pad = any((s % 16) != 0 for s in orig_size)
+        if need_pad:
+            x, orig_size = pad_to_multiple(x, 16)
+        out = self.net(x)
         if isinstance(out, (list, tuple)):  # deep supervision: first = full resolution
-            return {"pred": out[0], "aux_deep_supervision": list(out[1:])}
-        return {"pred": out}
+            p0 = crop_to(out[0], orig_size) if need_pad else out[0]
+            aux_list = []
+            res = {"pred": p0}
+            for i, aux in enumerate(out[1:], start=1):
+                if need_pad:
+                    ds_sz = tuple(max(1, s // (2 ** i)) for s in orig_size)
+                    aux = crop_to(aux, ds_sz)
+                aux_list.append(aux)
+                res[f"pred_ds{i}"] = aux
+            res["aux_deep_supervision"] = aux_list
+            return res
+        return {"pred": crop_to(out, orig_size) if need_pad else out}

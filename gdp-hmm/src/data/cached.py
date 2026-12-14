@@ -30,6 +30,7 @@ Augmentation is intentionally absent (cached crops are fixed); add it on the GPU
 """
 import json
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -127,6 +128,16 @@ class CachedGDPHMMDataset(Dataset):
         self.norm_oar = bool(cfg.get("norm_oar", True))
         self.ct_pad = str(cfg.get("ct_pad", "stored")).lower()
         self.oar_mode = str(cfg.get("oar_mode", "ordinal")).lower()
+        self.use_oar_bits = bool(cfg.get("use_oar_bits", False))
+        self.oar_bits_dir = Path(cfg["oar_bits_dir"]) if cfg.get("oar_bits_dir") else (self.root / "oar_bits")
+        if self.use_oar_bits:
+            n_found = sum(1 for cid in self.man["id"].tolist() if (self.oar_bits_dir / f"{cid}.npz").exists()) if self.oar_bits_dir.is_dir() else 0
+            self.oar_bits_coverage = (n_found, len(self.man))
+            if n_found < len(self.man):
+                warnings.warn(
+                    f"[CachedGDPHMMDataset:{phase}] data.use_oar_bits=True but found {n_found}/{len(self.man)} "
+                    f"sidecars in {self.oar_bits_dir}; missing plans fall back to single-label oar_idx."
+                )
         self.ct_density = bool(cfg.get("ct_density", False))
         self.extra = list(cfg.get("extra_channels", []) or [])
         self.default_spacing = tuple(float(v) for v in cfg.get("default_spacing", [2.5, 2.5, 2.5]))
@@ -254,9 +265,21 @@ class CachedGDPHMMDataset(Dataset):
             parts.append(dist)
         data = np.stack(parts).astype(np.float32, copy=False)
         lvl, oidx = a["lvl_struct"], a["oar_idx"]                            # PTV level map and OAR index map (used by the structure-wise losses)
+        obits = None
+        if self.use_oar_bits:
+            bp = self.oar_bits_dir / f"{row.id}.npz"
+            if bp.exists():
+                with np.load(bp) as zb:
+                    obits = zb["oar_bits"].astype(np.int32, copy=False)
+            else:
+                # Graceful bit-exact single-label fallback if sidecar missing for a case
+                obits = np.where(oidx > 0, (np.int32(1) << np.maximum(oidx.astype(np.int32) - 1, 0)), np.int32(0)).astype(np.int32)
         self._last_rot90_k = 0
         if self.phase == "train" and self.aug:
-            data, label, body, (lvl, oidx) = self._augment(data, label, body, (lvl, oidx))
+            if obits is not None:
+                data, label, body, (lvl, oidx, obits) = self._augment(data, label, body, (lvl, oidx, obits))
+            else:
+                data, label, body, (lvl, oidx) = self._augment(data, label, body, (lvl, oidx))
 
         # Physical voxel spacing (dz, dy, dx) in mm from optional spacing_json sidecar (zero cache rebuild!)
         raw_pid = str(row.pid) if "pid" in self.man.columns else str(row.id).split("+")[0]
@@ -268,7 +291,7 @@ class CachedGDPHMMDataset(Dataset):
         cond = np.array([float(row.isVMAT)] + [float(s) for s in site_oh] + [float(int(row.cohort) == c) for c in range(1, 6)], np.float32)
         T = torch.from_numpy
         data_t = T(np.ascontiguousarray(data))
-        return {
+        sample = {
             "data": data_t, "label": T(np.ascontiguousarray(label[None])), "body": T(np.ascontiguousarray(body[None])),
             "beam_plate": data_t[5:6], "angle_plate": data_t[6:7],
             "prompt": T(prompt), "cond": T(cond), "spacing": T(np.array(sp, np.float32)),
@@ -281,6 +304,9 @@ class CachedGDPHMMDataset(Dataset):
                 float(row.sum5_outside_gy), dtype=torch.float32
                     ),
         }
+        if obits is not None:
+            sample["oar_bits"] = T(np.ascontiguousarray(obits))
+        return sample
 
 
 def verify_against_baseline(cfg_cached, cfg_baseline, phase="valid", n=3):

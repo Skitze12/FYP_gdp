@@ -215,8 +215,9 @@ class Trainer:
         data_cfg = self.cfg.get("data", {}) or {}
         use_onehot = str(data_cfg.get("oar_mode", "ordinal")).lower() == "onehot"
         n_cls = int(data_cfg.get("n_oar_classes", 30))
+        n_roles = 4 if (use_onehot and bool(data_cfg.get("open_set_roles", False))) else 0
         norm_oar = bool(data_cfg.get("norm_oar", True))
-        extra = (n_cls - 1) if use_onehot else 0
+        extra = (n_cls + n_roles - 1) if use_onehot else 0
         n_phys = 4 if bool(data_cfg.get("physics_prior", False)) else 0
         if extra > 0 or n_phys > 0:
             for k, v in best_sd.items():
@@ -232,7 +233,7 @@ class Trainer:
                     w_new[:, :2] = v[:, :2]
                     if v.shape[1] > 3:
                         n_after = int(v.shape[1]) - 3
-                        w_new[:, 2 + n_cls : 2 + n_cls + n_after] = v[:, 3:]
+                        w_new[:, 2 + n_cls + n_roles : 2 + n_cls + n_roles + n_after] = v[:, 3:]
                     alphas = torch.tensor(
                         [(1.0 + 4.0 * idx / 30.0) if norm_oar else float(idx) for idx in range(1, n_cls + 1)],
                         device=v.device,

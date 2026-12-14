@@ -79,6 +79,8 @@ def _data_sig(cfg):
         "ct_pad",
         "ct_density",
         "norm_oar",
+        "use_oar_bits",
+        "oar_bits_dir",
         "extra_channels",
         "spacing_json",
         "default_spacing",

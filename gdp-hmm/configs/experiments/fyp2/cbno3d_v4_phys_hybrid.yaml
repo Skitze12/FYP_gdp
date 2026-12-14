@@ -1,0 +1,89 @@
+# CBNO-3D v4 Flagship "Beat-UCLA + Institutional Open-Set" Architecture (~3.21M params, 47 ch):
+#   1. Lossless uint32 overlapping OAR bitmasks (`data.use_oar_bits: true`, fixes 0617 Lung PTV_Ring/Heart/Lung erasure!)
+#   2. 4 Universal Open-Set Biological Role channels [serial, parallel, avoid_ring, overlap_cnt] + 15% OAR-ID dropout
+#      (zero-shot sparing of brand-new institutional contours like Pacemaker, Hippocampus, Kidney, Avoid_Zone!)
+#   3. 6 MV Analytical Physics Prior (`data.physics_prior: true`: [rho_e, D_ray, D_scat, d_rad_mean])
+#   4. Un-bottlenecked /1 & /2 complex capacity: c_fine=16 (2x 5x5x5 blocks + potential skip), c_mid=36 (3x 5x5x5 + Q mix),
+#      c_global=80 (4x PML + Open-Set Multi-Label Structure-Graph PhasorAttn)
+#   5. Hybrid Best-of-Both-Worlds Loss: Official M1 + Weighted L1 + UCLA mwL1 + UCLA Edge-Grad (k=50)
+#      + Lossless overlapping {1, 2, 10} gEUD moments + Novel CPML (Cayley Isodose-Phasor + Madelung-Gauge)!
+_base_: [baseline1.yaml]
+
+data:
+  oar_mode: onehot
+  n_oar_classes: 30
+  use_oar_bits: true                 # Loads lossless uint32 oar_bits/<id>.npz (graceful fallback if missing)
+  open_set_roles: true               # Appends 4 universal biological-role channels for zero-shot new organs
+  oar_id_dropout: 0.15               # Drops 15% of organ IDs during training while keeping biological roles ON
+  physics_prior: true                # On-the-fly GPU 6 MV [rho_e, D_ray, D_scat, d_rad_mean] -> 47 ch total
+  num_workers: 4
+
+head:
+  act: linear                        # CoherentBornReadout3D guarantees D >= 0 with no sigmoid upper cap!
+  scale_out: 1.0
+  mask_output: true
+  init_output_mean: null
+
+model:
+  name: cbno3d_v4
+  params:
+    c_global: 80
+    c_mid: 36
+    c_fine: 16
+    n_global_layers: 4
+    n_mid_layers: 3
+    n_fine_steps: 2
+    groups_global: 1
+    groups_mid: 1
+    groups_fine: 1
+    fine_kernel_size: 5
+    fine_expand: 2
+    mid_local_kernel: 5
+    mid_channel_mix: true
+    use_channel_mix: true
+    use_coherent_primary: true
+    boundary_mode: pml
+    boundary_pad: 4
+    mid_boundary_mode: periodic
+    phasor_mode: open_set_graph
+    phasor_dim: 32
+    has_open_set_roles: true
+    use_se_potential: true
+    return_born_psi: true
+    use_unc_head: false              # Train crisp dose first, then 3-ep frozen Laplacian uncertainty probe!
+    checkpoint_mode: fine            # ~14 GB VRAM at bs=1 (L4) or ~25 GB at bs=2 (A100); use 'mid' for T4!
+
+train:
+  epochs: 30
+  max_epochs_this_run: 15
+  batch_size: 2                      # A100 40GB; pass train.batch_size=1 train.accum_steps=2 on 22GB L4
+  accum_steps: 1
+  lr: 3.5e-4
+  weight_decay: 1.0e-4
+  ema_decay: 0.995
+  scheduler:
+    name: cosine
+    warmup_epochs: 1.5
+    min_lr: 2.0e-6
+  amp: bf16
+  grad_clip: 1.0
+
+val:
+  every: 1
+  batch_size: 1
+  tta: none
+  metric: dose_score_official
+  mode: min
+  metrics: [dose_score_official, dose_score, delta_hi, delta_ci100, delta_ci50, delta_d003cc_gy]
+  mask_export_body: true
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.4, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: ucla_mw_l1, weight: 0.6}
+  - {name: geud_moment, weight: 0.06, params: {moments: [1, 2, 10], include_body: true}}
+  - {name: ucla_edge_grad, weight: 1.0, params: {k_edge: 50, lambda_edge: 0.1, lambda_smooth: 0.05, clamp_max: 6.0}}
+  - {name: complex_isodose_phasor, weight: 0.25, params: {taus: [0.5, 3.0], grad_weight: 1.0, fft_weight: 0.5, chord_weight: 0.25, high_freq_boost: 1.0, mask_body: true}}
+  - {name: madelung_gauge, weight: 0.02, key: born_psi, params: {tau: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}

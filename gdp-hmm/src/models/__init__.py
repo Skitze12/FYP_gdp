@@ -21,15 +21,18 @@ def build_model(cfg, in_channels):
     data = cfg.get("data", {}) or {}
     onehot = str(data.get("oar_mode", "ordinal")).lower() == "onehot"
     n_classes = int(data.get("n_oar_classes", 30))
+    open_set_roles = bool(data.get("open_set_roles", False)) if onehot else False
+    oar_id_dropout = float(data.get("oar_id_dropout", 0.0)) if open_set_roles else 0.0
+    n_roles = OneHotOAR.N_ROLE_CHANNELS if open_set_roles else 0
     use_phys = bool(data.get("physics_prior", False))
     n_phys = PhysicsRayPrior3D.N_PHYS_CHANNELS if use_phys else 0
-    extra = (n_classes - 1) if onehot else 0
+    extra = (n_classes + n_roles - 1) if onehot else 0
     params.setdefault("in_channels", in_channels + extra + n_phys)
     params.setdefault("out_channels", 1)
     cls = MODELS.get(cfg.model.name)
     sig = inspect.signature(cls.__init__)
     if onehot:
-        # OneHotOAR expands channel 2 (oar) -> n_classes channels, shifting body (3->3+extra), ct (4->4+extra), beam (5->5+extra)
+        # OneHotOAR expands channel 2 (oar) -> (n_classes + n_roles) channels, shifting body (3->3+extra), ct (4->4+extra), beam (5->5+extra)
         if "anat_channels" in sig.parameters:
             params["anat_channels"] = int(params.get("anat_channels", 5)) + extra
         if "body_channel" in sig.parameters:
@@ -41,7 +44,7 @@ def build_model(cfg, in_channels):
         params.setdefault("ray_channel", in_channels + extra + 1)
     net = cls(**params)
     if onehot:
-        net = OneHotOAR(net, n_classes)
+        net = OneHotOAR(net, n_classes, open_set_roles=open_set_roles, oar_id_dropout=oar_id_dropout)
     if use_phys:
         phys_kw = dict(data.get("physics_prior_params", {}) or {})
         net = PhysicsRayPrior3D(net, **phys_kw)

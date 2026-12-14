@@ -37,7 +37,10 @@ _TTA_VIEWS = {
     "flip_hw2": ((), (-2, -1)),
     "flip_hw": ((), (-2,), (-1,), (-2, -1)),
 }
-_TTA_FLIP_KEYS = ("data", "body", "beam_plate", "angle_plate", "ptv_lvl", "oar_idx", "ptv", "oar")
+_TTA_FLIP_KEYS = (
+    "data", "body", "beam_plate", "angle_plate", "ptv_lvl", "oar_idx", "oar_bits",
+    "custom_oar_roles", "custom_oar_masks", "ptv", "oar",
+)
 
 
 def _parse_tta_views(tta):

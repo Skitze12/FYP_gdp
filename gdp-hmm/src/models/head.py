@@ -4,22 +4,171 @@ import torch
 import torch.nn as nn
 
 
-class OneHotOAR(nn.Module):
-    """Replaces the ordinal OAR channel (channel 2 of batch['data']) by one 0/1 channel per OAR index 1..n_classes, built on the GPU from batch['oar_idx']
-    (data.oar_mode: onehot). The cache keeps ONE organ index per voxel (the highest where OARs overlap), so overlaps are lost; the same index means different organs in
-    head-and-neck (1-30) and lung (10-19), which the network can resolve from the site channels. The wrapped network must be built with in_channels + n_classes - 1."""
+# Exact site-aware QUANTEC/RTOG biological role bit-indices (0-based bit = OAR index - 1)
+# HaN (1..30): Serial={Cochlea L/R, Eyes, Lens L/R, OpticNerve L/R, Chiasm, BrachialPlexus, BrainStem_03, Trachea, Mandible, SpinalCord_05}
+#              Parallel={Lacrimal, Brain, Esophagus, Lips, Lungs, Larynx, OCavity, Parotid*, PharConst, Submand*, Thyroid}
+#              Ring/Avoid={Posterior_Neck, Shoulders}
+HAN_SERIAL_BITS = (0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 15, 19, 29)
+HAN_PARALLEL_BITS = (8, 10, 12, 13, 14, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28)
+HAN_RING_BITS = (16, 17)
+# Lung (10..19 -> bits 9..18): Serial={SpinalCord, LAD, BrachialPlexus, GreatVessels, Trachea}
+#                              Parallel={Total Lung-GTV, Heart, Esophagus}
+#                              Ring/Avoid={PTV_Ring.3-2, Body_Ring0-3}
+LUNG_SERIAL_BITS = (11, 13, 15, 16, 17)
+LUNG_PARALLEL_BITS = (10, 12, 14)
+LUNG_RING_BITS = (9, 18)
 
-    def __init__(self, net, n_classes=30, channel=2):
+
+def _bitmask_int(bits) -> int:
+    m = 0
+    for b in bits:
+        m |= 1 << int(b)
+    return m
+
+
+HAN_SERIAL_MASK = _bitmask_int(HAN_SERIAL_BITS)
+HAN_PARALLEL_MASK = _bitmask_int(HAN_PARALLEL_BITS)
+HAN_RING_MASK = _bitmask_int(HAN_RING_BITS)
+LUNG_SERIAL_MASK = _bitmask_int(LUNG_SERIAL_BITS)
+LUNG_PARALLEL_MASK = _bitmask_int(LUNG_PARALLEL_BITS)
+LUNG_RING_MASK = _bitmask_int(LUNG_RING_BITS)
+
+
+class OneHotOAR(nn.Module):
+    """Replaces channel 2 (ordinal OAR) on GPU with 30 binary OAR channels + optional 4 Open-Set Biological Role channels.
+
+    Upgrades over single-winner ``oar_idx``:
+      1. Lossless overlapping bitmask unpacking: if ``batch['oar_bits']`` (int32 bitmask, bits 0..29) is provided,
+         unpacks ALL overlapping OARs & helper rings simultaneously (0% erasure of PTV_Ring.3-2 / Heart / Lung!).
+         Gracefully falls back to ``batch['oar_idx']`` when ``oar_bits`` is absent.
+      2. Open-Set Biological Role channels (``open_set_roles=True`` -> +4 channels):
+         ``[serial_critical, parallel_mean, avoid_ring, overlap_count]``. At clinical deployment, any brand-new unseen
+         organ (e.g., Pacemaker, Hippocampus, Kidney, custom Avoid_Zone) passed via ``batch['custom_oar_roles']``
+         (B, 3, D, H, W) merges seamlessly into these role channels!
+      3. Per-organ ID dropout during training (``oar_id_dropout=0.15``): randomly hides 15% of specific organ-ID
+         channels while keeping their universal biological-role channel ON, explicitly teaching zero-shot sparing of
+         unseen institutional contours!
+    """
+
+    N_ROLE_CHANNELS = 4
+
+    def __init__(self, net, n_classes=30, channel=2, open_set_roles=False, oar_id_dropout=0.0):
         super().__init__()
-        self.net, self.n_classes, self.channel = net, int(n_classes), int(channel)
+        self.net = net
+        self.n_classes = int(n_classes)
+        self.channel = int(channel)
+        self.open_set_roles = bool(open_set_roles)
+        self.oar_id_dropout = float(oar_id_dropout)
+        self.register_buffer("_bit_masks", (1 << torch.arange(self.n_classes, dtype=torch.int32)).view(1, -1, 1, 1, 1), persistent=False)
+        self.register_buffer("_class_ids", torch.arange(1, self.n_classes + 1, dtype=torch.long).view(1, -1, 1, 1, 1), persistent=False)
+        self.register_buffer(
+            "_han_role_masks",
+            torch.tensor([HAN_SERIAL_MASK, HAN_PARALLEL_MASK, HAN_RING_MASK], dtype=torch.int32).view(1, 3),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_lung_role_masks",
+            torch.tensor([LUNG_SERIAL_MASK, LUNG_PARALLEL_MASK, LUNG_RING_MASK], dtype=torch.int32).view(1, 3),
+            persistent=False,
+        )
+
+    @staticmethod
+    def _is_lung_mask(batch, bsz, device):
+        """Return bool tensor (B,) indicating Lung site (True) vs HaN site (False)."""
+        if isinstance(batch, dict) and "cond" in batch:
+            cond = batch["cond"].to(device=device)
+            if cond.ndim == 2 and cond.shape[1] >= 3:
+                return cond[:, 2] > 0.5
+        if isinstance(batch, dict) and "prompt" in batch:
+            pr = batch["prompt"].to(device=device)
+            if pr.ndim == 2 and pr.shape[1] >= 3:
+                return pr[:, 2] >= 1.5
+        return torch.zeros(bsz, device=device, dtype=torch.bool)
 
     def forward(self, batch):
         x = batch["data"]
-        idx = batch["oar_idx"].to(x.device)
-        classes = torch.arange(1, self.n_classes + 1, device=x.device, dtype=idx.dtype).view(1, -1, 1, 1, 1)
-        onehot = (idx.unsqueeze(1) == classes).to(x.dtype)
+        dev = x.device
+        bsz = x.shape[0]
+        if "oar_bits" in batch and batch["oar_bits"] is not None:
+            bits = batch["oar_bits"].to(device=dev, dtype=torch.int32)
+            if bits.ndim == 4:
+                bits = bits.unsqueeze(1)
+            onehot = ((bits & self._bit_masks) != 0).to(x.dtype)
+        else:
+            idx = batch["oar_idx"].to(device=dev, dtype=torch.long)
+            if idx.ndim == 4:
+                idx = idx.unsqueeze(1)
+            onehot = (idx == self._class_ids).to(x.dtype)
+            # Also synthesize int32 bitmask if open_set_roles requested without oar_bits
+            bits = None
+
+        extra_parts = [onehot]
+        if self.open_set_roles:
+            is_lung = self._is_lung_mask(batch, bsz, dev)
+            if bits is not None:
+                role_m = torch.where(is_lung.view(bsz, 1), self._lung_role_masks, self._han_role_masks).view(bsz, 3, 1, 1, 1)
+                roles3 = ((bits & role_m) != 0).to(x.dtype)
+                c_ser, c_par, c_rng = roles3[:, 0:1], roles3[:, 1:2], roles3[:, 2:3]
+            else:
+                oh_f = onehot
+                c_ser = torch.where(
+                    is_lung.view(bsz, 1, 1, 1, 1),
+                    oh_f[:, list(LUNG_SERIAL_BITS)].amax(dim=1, keepdim=True),
+                    oh_f[:, list(HAN_SERIAL_BITS)].amax(dim=1, keepdim=True),
+                )
+                c_par = torch.where(
+                    is_lung.view(bsz, 1, 1, 1, 1),
+                    oh_f[:, list(LUNG_PARALLEL_BITS)].amax(dim=1, keepdim=True),
+                    oh_f[:, list(HAN_PARALLEL_BITS)].amax(dim=1, keepdim=True),
+                )
+                c_rng = torch.where(
+                    is_lung.view(bsz, 1, 1, 1, 1),
+                    oh_f[:, list(LUNG_RING_BITS)].amax(dim=1, keepdim=True),
+                    oh_f[:, list(HAN_RING_BITS)].amax(dim=1, keepdim=True),
+                )
+            overlap_cnt = onehot.sum(dim=1, keepdim=True)
+            # Merge any deployment-time unseen institutional organs:
+            # supports either explicit batch['custom_oar_roles'] (B, 3, D, H, W) OR unified
+            # batch['custom_oar_masks'] (B, K_new, D, H, W) + batch['custom_oar_role_ids'] (K_new in {0,1,2})!
+            custom = batch.get("custom_oar_roles") if isinstance(batch, dict) else None
+            if custom is not None:
+                cu = (custom.to(device=dev) > 0.5).to(x.dtype)
+                c_ser = torch.maximum(c_ser, cu[:, 0:1])
+                c_par = torch.maximum(c_par, cu[:, 1:2])
+                c_rng = torch.maximum(c_rng, cu[:, 2:3])
+                overlap_cnt = overlap_cnt + cu.sum(dim=1, keepdim=True)
+            elif isinstance(batch, dict) and batch.get("custom_oar_masks") is not None:
+                cm = batch["custom_oar_masks"].to(device=dev)
+                if cm.ndim == 4:
+                    cm = cm.unsqueeze(1)
+                cm_b = (cm > 0.5).to(x.dtype)
+                k_new = cm_b.shape[1]
+                rids = batch.get("custom_oar_role_ids")
+                if rids is not None:
+                    rids_list = [max(0, min(2, int(v))) for v in torch.as_tensor(rids).reshape(-1).tolist()[:k_new]]
+                else:
+                    rids_list = [0] * k_new  # Conservative default: Serial Critical
+                for j, rid in enumerate(rids_list):
+                    mj = cm_b[:, j : j + 1]
+                    if rid == 0:
+                        c_ser = torch.maximum(c_ser, mj)
+                    elif rid == 1:
+                        c_par = torch.maximum(c_par, mj)
+                    else:
+                        c_rng = torch.maximum(c_rng, mj)
+                overlap_cnt = overlap_cnt + cm_b.sum(dim=1, keepdim=True)
+            roles = torch.cat([c_ser, c_par, c_rng, (overlap_cnt * 0.25).clamp(0.0, 2.0)], dim=1)
+
+            # During training: randomly drop specific organ-ID channels while keeping universal role channels ON!
+            if self.training and self.oar_id_dropout > 0.0:
+                keep = (torch.rand((bsz, self.n_classes, 1, 1, 1), device=dev) >= self.oar_id_dropout).to(x.dtype)
+                onehot = onehot * keep
+                extra_parts = [onehot, roles]
+            else:
+                extra_parts = [onehot, roles]
+
         b = dict(batch)
-        b["data"] = torch.cat([x[:, : self.channel], onehot, x[:, self.channel + 1:]], dim=1)
+        b["data"] = torch.cat([x[:, : self.channel], *extra_parts, x[:, self.channel + 1:]], dim=1)
         return self.net(b)
 
 

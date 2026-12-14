@@ -44,6 +44,40 @@ class OfficialMetric1Loss(nn.Module):
         return (err.flatten(1).sum(1) / den).mean()
 
 
+@LOSSES.register("ucla_mw_l1")
+class UCLAMaskedWeightedL1Loss(nn.Module):
+    """Exact body-masked dose-proportional weighted L1 loss (Abdulkadir et al., Med Phys 2026, Eq. 3-4).
+
+        L_mwL1 = mean_{x in body}( (d_ref(x) / max_{u in body} d_ref(u)) * |d_pred(x) - d_ref(x)| )
+
+    Emphasizes intermediate- and high-dose anatomical regions smoothly without hard thresholds; runs strictly in fp32.
+    """
+
+    def __init__(self, **_unused):
+        super().__init__()
+
+    def forward(self, pred, target, batch=None):
+        with torch.autocast(device_type=pred.device.type, enabled=False):
+            p = pred.float()
+            t = target.float()
+            if p.shape[-3:] != t.shape[-3:]:
+                t = torch.nn.functional.adaptive_avg_pool3d(t, p.shape[-3:])
+            if isinstance(batch, dict) and "body" in batch:
+                body_raw = batch["body"]
+                if body_raw.shape[-3:] != p.shape[-3:]:
+                    body = (torch.nn.functional.adaptive_avg_pool3d(body_raw.float(), p.shape[-3:]) > 0.5).float()
+                else:
+                    body = (body_raw > 0.5).float()
+            else:
+                body = torch.ones_like(t)
+            t_pos = t.clamp_min(0.0) * body
+            max_ref = t_pos.flatten(1).amax(dim=1).clamp_min(1e-6).view(-1, 1, 1, 1, 1)
+            w = t_pos / max_ref
+            num = (w * (p - t).abs()).flatten(1).sum(1)
+            den = body.flatten(1).sum(1).clamp_min(1.0)
+            return (num / den).mean()
+
+
 @LOSSES.register("geud_moment")
 class GEUDMomentLoss(nn.Module):
     """Per-sample, per-structure generalized EUD moment matching: |gEUD_n(pred) - gEUD_n(target)|.
@@ -59,47 +93,100 @@ class GEUDMomentLoss(nn.Module):
         self.scale = float(scale)
         self.eps = float(eps)
 
+    def _eps_for_n(self, n: float) -> float:
+        # Prevent fp32 underflow at high moments (e.g., n=10: (1e-4)^10 = 1e-40 < float32 min normal 1.18e-38 -> NaN grad!)
+        return self.eps if n <= 6.0 else max(self.eps, 2e-3)
+
     def _geud(self, vox, n):
         if n == 1:
             return vox.clamp_min(0.0).mean()
-        s = vox.clamp_min(0.0) / self.scale + self.eps
+        s = vox.clamp_min(0.0) / self.scale + self._eps_for_n(n)
         return s.pow(n).mean().pow(1.0 / n) * self.scale
 
-    def _scatter_geud_terms(self, p_flat, t_flat, ids_flat, max_id: int):
+    def _precompute_moment_cols(self, p_flat: torch.Tensor, t_flat: torch.Tensor):
+        """Compute moment columns ONCE per sample (reused across Body, PTV levels, and OARs — cuts pow(10) ops by 3x!)."""
+        p_pos = p_flat.clamp_min(0.0)
+        cols_p = []
+        for n in self.moments:
+            if n == 1:
+                cols_p.append(p_pos)
+            else:
+                cols_p.append((p_pos / self.scale + self._eps_for_n(n)).pow(n))
+        with torch.no_grad():
+            t_pos = t_flat.clamp_min(0.0)
+            cols_t = []
+            for n in self.moments:
+                if n == 1:
+                    cols_t.append(t_pos)
+                else:
+                    cols_t.append((t_pos / self.scale + self._eps_for_n(n)).pow(n))
+        return cols_p, cols_t
+
+    def _scatter_geud_terms(self, cols_p, cols_t, ids_flat, max_id: int):
         """Zero-sync vectorized per-structure gEUD error across integer labels 1..max_id (eliminates 60+ CUDA syncs/step)."""
+        dev = cols_p[0].device
         idx = ids_flat.long()
         num_bins = max_id + 1
-        counts = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
-        counts.scatter_add_(0, idx, torch.ones_like(p_flat))
+        counts = torch.zeros(num_bins, device=dev, dtype=torch.float32)
+        counts.scatter_add_(0, idx, torch.ones_like(cols_p[0]))
         active = counts[1:] > 0.5  # bin 0 is background
         denom = counts[1:].clamp_min(1.0)
 
-        p_pos = p_flat.clamp_min(0.0)
-        t_pos = t_flat.clamp_min(0.0)
-        sp_base = p_pos / self.scale + self.eps
-        st_base = t_pos / self.scale + self.eps
-
-        err_sum = p_flat.new_zeros(())
+        err_sum = cols_p[0].new_zeros(())
         n_active = active.to(torch.float32).sum()
-        for n in self.moments:
-            if n == 1:
-                vp, vt = p_pos, t_pos
-            else:
-                vp, vt = sp_base.pow(n), st_base.pow(n)
-            sum_p = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
-            sum_t = torch.zeros(num_bins, device=p_flat.device, dtype=torch.float32)
+        ones = torch.ones_like(denom)
+        for n, vp, vt in zip(self.moments, cols_p, cols_t):
+            sum_p = torch.zeros(num_bins, device=dev, dtype=torch.float32)
             sum_p.scatter_add_(0, idx, vp)
-            sum_t.scatter_add_(0, idx, vt)
+            with torch.no_grad():
+                sum_t = torch.zeros(num_bins, device=dev, dtype=torch.float32)
+                sum_t.scatter_add_(0, idx, vt)
             if n == 1:
                 gp = sum_p[1:] / denom
                 gt = sum_t[1:] / denom
             else:
-                # Safe active-only pow: exact value on active bins (even near eps^6 = 1e-24), finite 0-grad on empty bins
-                ones = torch.ones_like(denom)
+                # Safe active-only pow: exact value on active bins, finite 0-grad on empty bins
                 gp = torch.where(active, sum_p[1:] / denom, ones).pow(1.0 / n) * self.scale
                 gt = torch.where(active, sum_t[1:] / denom, ones).pow(1.0 / n) * self.scale
             err_sum = err_sum + ((gp - gt).abs() * active.to(torch.float32)).sum()
         return err_sum, n_active * len(self.moments)
+
+    def _bitmask_geud_terms(self, cols_p, cols_t, bits_flat, n_bits=30, chunk=6):
+        """Zero-sync exact overlapping-OAR gEUD moments over int32 bitmask ``oar_bits`` via chunked cuBLAS GEMM.
+
+        Keeps targets under ``torch.no_grad()`` and reuses precomputed moment powers for minimal VRAM & max speed.
+        """
+        dev = cols_p[0].device
+        v_p = torch.stack(cols_p, dim=1)  # (N, M) — requires grad
+        with torch.no_grad():
+            v_t = torch.stack(cols_t, dim=1)  # (N, M) — no grad!
+            bits = bits_flat.to(device=dev, dtype=torch.int32)
+        m_len = len(self.moments)
+
+        err_sum = v_p.new_zeros(())
+        cnt_sum = v_p.new_zeros(())
+        for k0 in range(0, int(n_bits), int(chunk)):
+            k1 = min(int(n_bits), k0 + int(chunk))
+            with torch.no_grad():
+                bmasks = (1 << torch.arange(k0, k1, device=dev, dtype=torch.int32)).unsqueeze(1)  # (C, 1)
+                mask_c = ((bits.unsqueeze(0) & bmasks) != 0).to(torch.float32)  # (C, N)
+                counts = mask_c.sum(dim=1)  # (C,)
+                active = counts > 0.5
+                denom = counts.clamp_min(1.0)
+                sums_t = torch.matmul(mask_c, v_t)  # (C, M) — zero autograd overhead!
+                ones = torch.ones_like(denom)
+            sums_p = torch.matmul(mask_c, v_p)  # (C, M)
+            for mi, n in enumerate(self.moments):
+                sp = sums_p[:, mi] / denom
+                st = sums_t[:, mi] / denom
+                if n == 1:
+                    gp, gt = sp, st
+                else:
+                    gp = torch.where(active, sp, ones).pow(1.0 / n) * self.scale
+                    gt = torch.where(active, st, ones).pow(1.0 / n) * self.scale
+                err_sum = err_sum + ((gp - gt).abs() * active.to(torch.float32)).sum()
+            cnt_sum = cnt_sum + active.to(torch.float32).sum() * m_len
+        return err_sum, cnt_sum
 
     def _sample_masks_legacy(self, batch, b):
         masks = []
@@ -119,39 +206,41 @@ class GEUDMomentLoss(nn.Module):
         bsz = pred.shape[0]
         total_err = pred.new_zeros(())
         total_cnt = pred.new_zeros(())
-        has_indexed = ("ptv_lvl" in batch) or ("oar_idx" in batch)
+        has_indexed = ("ptv_lvl" in batch) or ("oar_idx" in batch) or ("oar_bits" in batch)
 
         for b in range(bsz):
             p_flat = pred[b, 0].reshape(-1)
             t_flat = target[b, 0].reshape(-1)
+            if self.include_body or has_indexed:
+                cols_p, cols_t = self._precompute_moment_cols(p_flat, t_flat)
             if self.include_body and "body" in batch:
                 bm = (batch["body"][b, 0] > 0.5).reshape(-1).to(torch.float32)
                 b_cnt = bm.sum()
-                b_active = (b_cnt > 0.5).to(torch.float32)
+                b_flag = b_cnt > 0.5
+                b_active = b_flag.to(torch.float32)
                 b_den = b_cnt.clamp_min(1.0)
-                p_pos = p_flat.clamp_min(0.0)
-                t_pos = t_flat.clamp_min(0.0)
-                sp_b = p_pos / self.scale + self.eps
-                st_b = t_pos / self.scale + self.eps
-                for n in self.moments:
+                one = p_flat.new_ones(())
+                for n, vp, vt in zip(self.moments, cols_p, cols_t):
                     if n == 1:
-                        gp = (p_pos * bm).sum() / b_den
-                        gt = (t_pos * bm).sum() / b_den
+                        gp = (vp * bm).sum() / b_den
+                        gt = (vt * bm).sum() / b_den
                     else:
-                        one = p_flat.new_ones(())
-                        b_flag = b_cnt > 0.5
-                        gp = torch.where(b_flag, (sp_b.pow(n) * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
-                        gt = torch.where(b_flag, (st_b.pow(n) * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
+                        gp = torch.where(b_flag, (vp * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
+                        gt = torch.where(b_flag, (vt * bm).sum() / b_den, one).pow(1.0 / n) * self.scale
                     total_err = total_err + (gp - gt).abs() * b_active
                 total_cnt = total_cnt + b_active * len(self.moments)
 
             if has_indexed:
                 if "ptv_lvl" in batch:
-                    e, c = self._scatter_geud_terms(p_flat, t_flat, batch["ptv_lvl"][b].reshape(-1).clamp(0, 7), max_id=7)
+                    e, c = self._scatter_geud_terms(cols_p, cols_t, batch["ptv_lvl"][b].reshape(-1).clamp(0, 7), max_id=7)
                     total_err = total_err + e
                     total_cnt = total_cnt + c
-                if "oar_idx" in batch:
-                    e, c = self._scatter_geud_terms(p_flat, t_flat, batch["oar_idx"][b].reshape(-1).clamp(0, 48), max_id=48)
+                if "oar_bits" in batch and batch["oar_bits"] is not None:
+                    e, c = self._bitmask_geud_terms(cols_p, cols_t, batch["oar_bits"][b].reshape(-1), n_bits=30, chunk=6)
+                    total_err = total_err + e
+                    total_cnt = total_cnt + c
+                elif "oar_idx" in batch:
+                    e, c = self._scatter_geud_terms(cols_p, cols_t, batch["oar_idx"][b].reshape(-1).clamp(0, 48), max_id=48)
                     total_err = total_err + e
                     total_cnt = total_cnt + c
             else:
