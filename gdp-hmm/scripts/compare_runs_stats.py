@@ -107,6 +107,13 @@ def _attach_site(df: pd.DataFrame, manifest_path: str = None) -> pd.DataFrame:
         if "id" in man.columns and "site" in man.columns:
             site_map = {str(r.id): ("HaN" if float(r.site) < 1.5 else "Lung") for r in man.itertuples()}
             df["site_name"] = df["id"].astype(str).map(site_map).fillna("Unknown")
+        if "id" in man.columns and "cohort" in man.columns:
+            coh_map = {str(r.id): int(round(float(r.cohort))) for r in man.itertuples()}
+            df["cohort"] = df["id"].astype(str).map(coh_map)
+            df["cohort_group"] = df["cohort"].map(
+                lambda c: "Cohort5_OOD" if (pd.notna(c) and int(c) == 5) else ("Cohorts1_4_ID" if pd.notna(c) else "Unknown")
+            )
+        if "site_name" in df.columns:
             return df
     # Fallback heuristic from plan id string if manifest not supplied
     def _guess(cid):
@@ -121,8 +128,23 @@ def _attach_site(df: pd.DataFrame, manifest_path: str = None) -> pd.DataFrame:
     return df
 
 
+def _summarize_group(sub: pd.DataFrame, metrics: list) -> dict:
+    s_dict = {"n": int(len(sub))}
+    for m in metrics:
+        if m not in sub.columns:
+            continue
+        vals = sub[m].to_numpy(dtype=np.float64)
+        vals = vals[np.isfinite(vals)]
+        if vals.size:
+            s_dict[m] = {
+                "mean": float(vals.mean()),
+                "sd": float(vals.std(ddof=1)) if vals.size > 1 else 0.0,
+            }
+    return s_dict
+
+
 def summarize_single(df: pd.DataFrame, metrics: list) -> dict:
-    summary = {"n_total": int(len(df)), "overall": {}, "by_site": {}}
+    summary = {"n_total": int(len(df)), "overall": {}, "by_site": {}, "by_cohort_group": {}, "by_cohort": {}}
     delta_cols = [m for m in metrics if m.startswith("delta_")]
 
     for m in metrics:
@@ -152,21 +174,19 @@ def summarize_single(df: pd.DataFrame, metrics: list) -> dict:
         for m, qv in zip(tested, qs):
             summary["overall"][m]["q_zero"] = float(qv)
 
-    sites = [s for s in ("HaN", "Lung") if (df["site_name"] == s).any()]
-    for s in sites:
-        sub = df[df["site_name"] == s]
-        s_dict = {"n": int(len(sub))}
-        for m in metrics:
-            if m not in sub.columns:
-                continue
-            vals = sub[m].to_numpy(dtype=np.float64)
-            vals = vals[np.isfinite(vals)]
-            if vals.size:
-                s_dict[m] = {
-                    "mean": float(vals.mean()),
-                    "sd": float(vals.std(ddof=1)) if vals.size > 1 else 0.0,
-                }
-        summary["by_site"][s] = s_dict
+    for s in ("HaN", "Lung"):
+        if "site_name" in df.columns and (df["site_name"] == s).any():
+            summary["by_site"][s] = _summarize_group(df[df["site_name"] == s], metrics)
+
+    if "cohort_group" in df.columns:
+        for cg in ("Cohorts1_4_ID", "Cohort5_OOD"):
+            if (df["cohort_group"] == cg).any():
+                summary["by_cohort_group"][cg] = _summarize_group(df[df["cohort_group"] == cg], metrics)
+
+    if "cohort" in df.columns:
+        for c in sorted(int(v) for v in df["cohort"].dropna().unique()):
+            summary["by_cohort"][f"C{c}"] = _summarize_group(df[df["cohort"] == c], metrics)
+
     return summary
 
 
@@ -225,7 +245,7 @@ def main():
         os.path.basename(os.path.dirname(os.path.abspath(p))) or p for p in args.cand
     ]
     cand_dfs = [_attach_site(pd.read_csv(p), args.manifest) for p in args.cand]
-    skip = {"id", "site_name"}
+    skip = {"id", "site_name", "cohort", "cohort_group"}
     metrics = args.metrics or [c for c in cand_dfs[0].columns if c not in skip and pd.api.types.is_numeric_dtype(cand_dfs[0][c])]
 
     report = {"singles": {}, "paired": []}
@@ -240,6 +260,22 @@ def main():
             parts = [f"{m}={sd[m]['mean']:.4f}+/-{sd[m]['sd']:.4f}" for m in ("dose_score_official", "dose_score") if m in sd]
             if parts:
                 print(f"  [{site:4s} N={sd['n']:3d}] " + " | ".join(parts))
+        for cg, cd in s["by_cohort_group"].items():
+            parts = [
+                f"{m}={cd[m]['mean']:.4f}+/-{cd[m]['sd']:.4f}"
+                for m in ("dose_score_official", "dose_score", "unc_auroc", "unc_mean_m5")
+                if m in cd
+            ]
+            if parts:
+                print(f"  [{cg:13s} N={cd['n']:3d}] " + " | ".join(parts))
+        if s["by_cohort"]:
+            c_parts = [
+                f"{ck}(N={cv['n']})={cv['dose_score_official']['mean']:.3f}"
+                for ck, cv in s["by_cohort"].items()
+                if "dose_score_official" in cv
+            ]
+            if c_parts:
+                print("  [By Cohort] " + " | ".join(c_parts))
 
     if args.ref:
         ref_df = _attach_site(pd.read_csv(args.ref), args.manifest)
