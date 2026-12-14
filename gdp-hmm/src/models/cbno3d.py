@@ -81,8 +81,10 @@ def _complex_conv_pair(conv_r: nn.Module, conv_i: nn.Module, zr: torch.Tensor, z
     Casts inputs directly into outer AMP dtype (saving 50% activation VRAM and unlocking fp16/bf16 TensorCores
     on T4/Ampere) while returning fp32 real/imag components for exact complex64 wavefield arithmetic.
     """
-    if conv_dtype is not None and conv_dtype != zr.dtype:
-        z_cat = torch.cat([zr.to(conv_dtype), zi.to(conv_dtype)], dim=0)
+    if conv_dtype is not None and conv_dtype != torch.float32:
+        zr_c = zr if zr.dtype == conv_dtype else zr.to(conv_dtype)
+        zi_c = zi if zi.dtype == conv_dtype else zi.to(conv_dtype)
+        z_cat = torch.cat([zr_c, zi_c], dim=0)
         with torch.autocast(device_type=z_cat.device.type, dtype=conv_dtype, enabled=True):
             u = conv_r(z_cat)
             v = conv_i(z_cat)
