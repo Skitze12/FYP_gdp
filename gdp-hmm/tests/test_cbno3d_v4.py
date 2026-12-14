@@ -22,7 +22,7 @@ from src.engine.trainer import Trainer
 from src.losses import build_loss
 from src.losses.official_and_spectral import GEUDMomentLoss, LaplacianUncertaintyLoss, UCLAMaskedWeightedL1Loss
 from src.models import build_model
-from src.models.cbno3d_v4 import CBNO3Dv4, OpenSetStructureGraphPhasorBlock3D
+from src.models.cbno3d_v4 import CBNO3Dv4, OpenSetStructureGraphPhasorBlock3D, RobustMultiScaleStem3D
 from src.models.head import OneHotOAR
 from src.utils.config import _wrap as Config, load_config
 from src.utils.torch_utils import count_params
@@ -205,6 +205,7 @@ def test_cbno3d_v4_ddp_grads_flip_tta_and_frozen_probe():
     assert inner_full.primary_field.body_channel == 36, f"Expected body=36, got {inner_full.primary_field.body_channel}"
     assert inner_full.primary_field.beam_channel == 38, f"Expected beam=38, got {inner_full.primary_field.beam_channel}"
     assert inner_full.primary_field.ray_channel == 44, f"Expected ray=44, got {inner_full.primary_field.ray_channel}"
+    assert isinstance(inner_full.potential_enc.fine_net, RobustMultiScaleStem3D), "Expected 3-branch RobustMultiScaleStem3D!"
     assert 2.5 < full_params < 6.0, f"Unexpected CBNO-3D v4 param count: {full_params:.2f}M"
     del full_m
 

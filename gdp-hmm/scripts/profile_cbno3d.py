@@ -121,6 +121,7 @@ def _build(model_name: str, mode: str, args):
             phasor_dim=32,
             has_open_set_roles=True,
             use_se_potential=True,
+            use_robust_stem=True,
             return_born_psi=True,
             use_unc_head=False,
             checkpoint_mode=mode,

@@ -51,6 +51,41 @@ from .cbno3d_v3 import (
 from .complex_layers import ComplexRMSNorm, ModSiLU
 
 
+class RobustMultiScaleStem3D(nn.Module):
+    """Lightweight RSB-inspired 3-branch multi-scale stem (+7.7K params, zero cat VRAM copy).
+
+    Extracts three complementary anatomical/radiative scales simultaneously at full /1 resolution:
+      - Branch 1 (1x1x1 pointwise): 0-blur sharp single-voxel edges (LAD, OpticNerve, PTV_Ring.3-2, D_ray aperture).
+      - Branch 2 (3x3x3 dense):     local 2.5-7.5 mm electron penumbra & PTV-OAR dose cliffs.
+      - Branch 3 (5x5x5 DW on b1):  12.5 mm lung low-density air-tissue buildup & Body_Ring0-3 chest-wall context.
+
+    Fuses all three nonlinear branches via additive 1x1x1 projections (mathematically identical to Conv1x1(cat)
+    without allocating a 3x full-resolution concatenated tensor!).
+    """
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.b1 = nn.Conv3d(in_channels, out_channels, kernel_size=1, bias=True)
+        self.b2 = nn.Conv3d(in_channels, out_channels, kernel_size=3, padding=1, bias=True)
+        self.b3_dw = nn.Conv3d(out_channels, out_channels, kernel_size=5, padding=2, groups=out_channels, bias=True)
+        self.fuse_b1 = nn.Conv3d(out_channels, out_channels, kernel_size=1, bias=True)
+        self.fuse_b2 = nn.Conv3d(out_channels, out_channels, kernel_size=1, bias=False)
+        self.fuse_b3 = nn.Conv3d(out_channels, out_channels, kernel_size=1, bias=False)
+        # Variance-preserving init (1/sqrt(3) across 3 branches) for smooth Epoch-1 startup
+        scale = 1.0 / math.sqrt(3.0)
+        for m in (self.fuse_b1, self.fuse_b2, self.fuse_b3):
+            nn.init.kaiming_normal_(m.weight, nonlinearity="linear")
+            with torch.no_grad():
+                m.weight.mul_(scale)
+        nn.init.zeros_(self.fuse_b1.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y1 = self.b1(x)
+        y3 = self.b3_dw(y1)
+        y2 = self.b2(x)
+        return self.fuse_b1(F.silu(y1)) + self.fuse_b2(F.silu(y2)) + self.fuse_b3(F.silu(y3))
+
+
 class LargeKernelElectronComplexBlock3D(nn.Module):
     """High-capacity /1 electron-penumbra complex block with 5x5x5 DWConv, 2x inverted bottleneck, and Cayley reflection.
 
@@ -372,6 +407,7 @@ class CBNO3Dv4(nn.Module):
         phasor_dim: int = 32,
         has_open_set_roles: bool = True,
         use_se_potential: bool = True,
+        use_robust_stem: bool = True,
         return_born_psi: bool = True,
         **_unused,
     ):
@@ -404,6 +440,8 @@ class CBNO3Dv4(nn.Module):
             min_vi=min_vi,
             use_se=use_se_potential,
         )
+        if bool(use_robust_stem):
+            self.potential_enc.fine_net = RobustMultiScaleStem3D(in_channels, c_fine * 2)
         self.source_enc = MultiScaleComplexSourceEncoder3D(
             in_channels, c_fine=c_fine, c_mid=c_mid, c_global=c_global, anat_channels=anat_channels
         )
