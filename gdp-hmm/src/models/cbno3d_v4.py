@@ -664,14 +664,14 @@ class CBNO3Dv4(nn.Module):
         )
 
         with backbone_ctx:
-            if self.training and self.checkpoint_mode in ("all", "mid") and self._needs_grad(self.potential_enc, x_pad):
+            if self.training and self.checkpoint_mode in ("all", "mid", "fine") and self._needs_grad(self.potential_enc, x_pad):
                 vr_f, vi_f, vr_m, vi_m, vr_g, vi_g = grad_ckpt(
                     lambda xp, c_: self.potential_enc(xp, c_), x_pad, cond, use_reentrant=False
                 )
             else:
                 vr_f, vi_f, vr_m, vi_m, vr_g, vi_g = self.potential_enc(x_pad, cond)
 
-            if self.training and self.checkpoint_mode in ("all", "mid") and self._needs_grad(self.source_enc, x_pad):
+            if self.training and self.checkpoint_mode in ("all", "mid", "fine") and self._needs_grad(self.source_enc, x_pad):
                 srf, sif, srm, sim, srg, sig = grad_ckpt(
                     lambda xp: self.source_enc(xp), x_pad, use_reentrant=False
                 )
