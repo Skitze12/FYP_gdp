@@ -28,7 +28,7 @@ model:
   name: cbno3d_v4
   params:
     c_global: 80
-    c_mid: 36
+    c_mid: 32                        # Multiple of 16 -> native Ada/Ampere bf16 TensorCore tiles!
     c_fine: 16
     n_global_layers: 4
     n_mid_layers: 3
@@ -36,9 +36,9 @@ model:
     groups_global: 1
     groups_mid: 1
     groups_fine: 1
-    fine_kernel_size: 5
+    fine_kernel_size: 3              # Dense 3x3x3 TC (2 steps = 5x5x5 RF, ~10x faster than cuDNN 5x5x5 DW!)
     fine_expand: 2
-    mid_local_kernel: 5
+    mid_local_kernel: 3              # Fast 3x3x3 + global /2 3D FFT + Q in U(32)
     mid_channel_mix: true
     use_channel_mix: true
     use_coherent_primary: true
