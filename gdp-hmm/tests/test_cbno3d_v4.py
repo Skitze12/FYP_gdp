@@ -20,7 +20,7 @@ from src.engine.checkpoint import save_checkpoint
 from src.engine.evaluator import evaluate
 from src.engine.trainer import Trainer
 from src.losses import build_loss
-from src.losses.official_and_spectral import GEUDMomentLoss, LaplacianUncertaintyLoss, UCLAMaskedWeightedL1Loss
+from src.losses.official_and_spectral import GEUDMomentLoss, LaplacianUncertaintyLoss, UCLAEdgeGradientLoss, UCLAMaskedWeightedL1Loss
 from src.models import build_model
 from src.models.cbno3d_v4 import CBNO3Dv4, OpenSetStructureGraphPhasorBlock3D, RobustMultiScaleStem3D
 from src.models.head import OneHotOAR
@@ -190,7 +190,19 @@ def test_lossless_oar_bits_geud_n10_and_ucla_mw_l1():
     assert torch.isfinite(pred.grad).all(), "Non-finite grad in n=10 lossless oar_bits gEUD!"
     assert val_err < 1e-5, f"Lossless oar_bits gEUD value mismatch: {val_err}"
     assert grad_err < 1e-5, f"Lossless oar_bits gEUD grad mismatch: {grad_err}"
-    print(f"[PASS] UCLAMaskedWeightedL1Loss + Lossless oar_bits gEUD(1,2,10) exact match (val={val_err:.2e}, grad={grad_err:.2e})!")
+
+    # 3. Verify UCLAEdgeGradientLoss(grad_scale=10.0) activates k=50 cliff weighting on realistic Gy/10 steep edges (0.4 -> 4 Gy/vox)!
+    t_cliff = torch.zeros((1, 1, 8, 8, 8))
+    t_cliff[:, :, :, :, 4:] = 0.8  # 8 Gy step -> central diff = 0.4 in Gy/10 (4.0 Gy/vox!)
+    p_cliff = torch.zeros_like(t_cliff, requires_grad=True)
+    l_unscaled = UCLAEdgeGradientLoss(k_edge=50, lambda_edge=0.1, lambda_smooth=0.05, clamp_max=6.0, grad_scale=1.0)(p_cliff, t_cliff)
+    l_scaled = UCLAEdgeGradientLoss(k_edge=50, lambda_edge=0.1, lambda_smooth=0.05, clamp_max=6.0, grad_scale=10.0)(p_cliff, t_cliff)
+    # Unscaled 0.4^50 == 0 (only 0.05 smooth active), scaled (4.0)^50 clamped to 6.0 -> (0.05 + 0.60)/0.05 = 13.0x boost!
+    ratio = float((l_scaled / l_unscaled.clamp_min(1e-12)).item())
+    assert 12.5 < ratio < 13.5, f"Expected exact 13.0x Gy-unit cliff activation ratio, got {ratio:.2f}x"
+    l_scaled.backward()
+    assert torch.isfinite(p_cliff.grad).all()
+    print(f"[PASS] UCLAMaskedWeightedL1Loss + Lossless oar_bits gEUD(1,2,10) (val={val_err:.2e}) + UCLAEdgeGrad Gy-scale ({ratio:.1f}x cliff boost)!")
 
 
 def test_cbno3d_v4_ddp_grads_flip_tta_and_frozen_probe():

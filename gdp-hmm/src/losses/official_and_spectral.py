@@ -491,6 +491,7 @@ class UCLAEdgeGradientLoss(nn.Module):
         lambda_edge=0.1,
         lambda_smooth=0.05,
         clamp_max=6.0,
+        grad_scale=1.0,
         mask_body=False,
         eps=1e-6,
         **_unused,
@@ -500,6 +501,7 @@ class UCLAEdgeGradientLoss(nn.Module):
         self.lambda_edge = float(lambda_edge)
         self.lambda_smooth = float(lambda_smooth)
         self.clamp_max = float(clamp_max)
+        self.grad_scale = float(grad_scale)
         self.mask_body = bool(mask_body)
         self.eps = float(eps)
 
@@ -526,8 +528,8 @@ class UCLAEdgeGradientLoss(nn.Module):
                     w_edge = min(1.0, self.clamp_max)
                     weight = weight + self.lambda_edge * w_edge
                 else:
-                    g_norm = torch.sqrt(gt_norm2 + self.eps * self.eps)
-                    # Overflow-proof exact clamp: min(g^k, C) == (min(g, C^(1/k)))^k for g >= 0, C > 0
+                    g_norm = torch.sqrt(gt_norm2 + self.eps * self.eps) * self.grad_scale
+                    # Overflow-proof exact clamp: min((s*g)^k, C) == (min(s*g, C^(1/k)))^k for g >= 0, C > 0
                     max_base = self.clamp_max ** (1.0 / self.k_edge)
                     w_edge = g_norm.clamp_max(max_base).pow(self.k_edge)
                     weight = weight + self.lambda_edge * w_edge

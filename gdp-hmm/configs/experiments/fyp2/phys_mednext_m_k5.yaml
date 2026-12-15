@@ -56,7 +56,7 @@ loss:
   - {name: weighted_l1, weight: 0.4, params: {alpha: 2.0, threshold: 0.5}}
   - {name: ucla_mw_l1, weight: 0.6}
   - {name: geud_moment, weight: 0.06, params: {moments: [1, 2, 10], include_body: true}}
-  - {name: ucla_edge_grad, weight: 1.0, params: {k_edge: 50, lambda_edge: 0.1, lambda_smooth: 0.05, clamp_max: 6.0}}
+  - {name: ucla_edge_grad, weight: 8.0, params: {k_edge: 50, lambda_edge: 0.1, lambda_smooth: 0.05, clamp_max: 6.0, grad_scale: 10.0}}
   - {name: complex_isodose_phasor, weight: 0.25, params: {taus: [0.5, 3.0], grad_weight: 1.0, fft_weight: 0.5, chord_weight: 0.25, high_freq_boost: 1.0, mask_body: true}}
   - {name: official_metric1, weight: 0.50, key: pred_ds1, params: {threshold: 0.5}}
   - {name: official_metric1, weight: 0.25, key: pred_ds2, params: {threshold: 0.5}}
