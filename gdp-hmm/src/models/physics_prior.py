@@ -364,10 +364,14 @@ class PhysicsRayPrior3D(nn.Module):
             # Upsample /2 -> /1 and mask cleanly by full-resolution body
             up_list = [d_ray_m, d_scat_m, d_rad_m]
             if self.add_distance_channels:
-                rx_max_m = ptv_m.flatten(1).amax(dim=1).view(bsz, 1, 1, 1, 1)
-                ptv_hi_m = ((ptv_m >= (0.92 * rx_max_m)) & (rx_max_m > 1e-3))[:, 0]
-                ptv_all_m = (ptv_m > 1e-3)[:, 0]
-                out_body_m = (body_m <= 0.5)[:, 0]
+                # Threshold at FULL /1 resolution BEFORE max-pooling to /2 so thin boost PTVs & skin edges are never shrunk!
+                rx_max_full = ptv_rx.flatten(1).amax(dim=1).view(bsz, 1, 1, 1, 1)
+                ptv_hi_full = ((ptv_rx >= (0.95 * rx_max_full)) & (rx_max_full > 1e-3)).float()
+                ptv_all_full = (ptv_rx > 1e-3).float()
+                out_body_full = (body <= 0.5).float()
+                ptv_hi_m = (F.adaptive_max_pool3d(ptv_hi_full, mid_sz) > 0.5)[:, 0]
+                ptv_all_m = (F.adaptive_max_pool3d(ptv_all_full, mid_sz) > 0.5)[:, 0]
+                out_body_m = (F.adaptive_max_pool3d(out_body_full, mid_sz) > 0.5)[:, 0]
                 sp_m = (dz_m, dy_m, dx_m)
                 d_hi_mm = self._exact_edt_3d_mm(ptv_hi_m, sp_m)
                 d_all_mm = self._exact_edt_3d_mm(ptv_all_m, sp_m)

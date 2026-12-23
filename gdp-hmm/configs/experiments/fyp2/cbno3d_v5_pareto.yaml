@@ -55,10 +55,12 @@ model:
     use_se_potential: true
     use_robust_stem: true
     use_pareto: true
-    pareto_dim: 3
-    pareto_drop_prob: 0.50           # 50% CFG neutral-zero dropout -> 0% leakage & crisp [0,0,0] inference
+    pareto_dim: 4                    # [p_serial, p_parallel, p_ptv_homog, is_cond] (explicit CFG gate!)
+    pareto_drop_prob: 0.70           # 70% pure unconditional MAE + 30% active site-standardized Pareto steering
     pareto_noise_std: 0.08
     use_fine_phys_skip: true
+    use_serial_clearance: true       # Dynamic GPU 3D EDT clearance from c_ser (known + unseen custom Serial OARs!)
+    serial_decay_mm: 20.0
     return_born_psi: true
     use_unc_head: false              # Train crisp dose first, then 3-ep frozen Laplacian uncertainty probe!
     checkpoint_mode: fine
@@ -89,7 +91,7 @@ val:
 
 loss:
   - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
-  - {name: weighted_l1, weight: 0.4, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.4, params: {alpha: 2.0, threshold: 0.2}}  # 2 Gy halo eliminates 5 Gy spill cliff!
   - {name: ucla_mw_l1, weight: 0.6}
   - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 10], include_body: true}}
   - {name: clinical_dvh_quantile, weight: 0.08, params: {ptv_weight: 1.0, oar_weight: 0.8, hi_spread_weight: 0.5}}

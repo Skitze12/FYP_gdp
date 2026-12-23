@@ -817,16 +817,24 @@ class ClinicalDVHQuantileLoss(nn.Module):
             has_idx = isinstance(batch, dict) and ("oar_idx" in batch) and (batch["oar_idx"] is not None)
             cond = batch.get("cond") if isinstance(batch, dict) else None
             prompt = batch.get("prompt") if isinstance(batch, dict) else None
+            if torch.is_tensor(cond) and cond.ndim == 2 and cond.shape[1] >= 3:
+                is_lung_list = (cond[:, 2] > 0.5).tolist()
+            elif torch.is_tensor(prompt) and prompt.ndim == 2 and prompt.shape[1] >= 3:
+                is_lung_list = (prompt[:, 2] >= 1.5).tolist()
+            else:
+                is_lung_list = [False] * bsz
+
+            # Per-sample voxel volume in cc (single sync outside loop if spacing_mm provided)
+            vcc_list = [self.vox_cc] * bsz
+            if isinstance(batch, dict) and "spacing_mm" in batch and torch.is_tensor(batch["spacing_mm"]):
+                sp_all = batch["spacing_mm"].detach().float()
+                if sp_all.ndim == 2 and sp_all.shape[1] >= 3:
+                    vcc_list = [max(float(v) / 1000.0, 1e-5) for v in (sp_all[:, 0] * sp_all[:, 1] * sp_all[:, 2]).tolist()]
 
             for b in range(bsz):
                 pb = p[b, 0]
                 tb = t[b, 0]
-                # Exact per-sample voxel volume in cc if spacing_mm present
-                vcc = self.vox_cc
-                if isinstance(batch, dict) and "spacing_mm" in batch and torch.is_tensor(batch["spacing_mm"]):
-                    sp = batch["spacing_mm"][b].reshape(-1)
-                    if sp.numel() >= 3:
-                        vcc = max(float((sp[0] * sp[1] * sp[2]).item()) / 1000.0, 1e-5)
+                vcc = vcc_list[b]
 
                 # 1. PTV levels (D98, D95, D50, D02, D0.03cc + Homogeneity spread D02 - D98)
                 if has_ptv and self.ptv_weight > 0.0:
@@ -862,61 +870,47 @@ class ClinicalDVHQuantileLoss(nn.Module):
                         ptv_err_sum = ptv_err_sum + w_lv * (q_err + self.hi_spread_weight * hi_err)
                         ptv_w_sum = ptv_w_sum + w_lv
 
-                # 2. Lossless overlapping OAR clinical endpoints (QUANTEC serial vs parallel weighting)
+                # 2. Fast Serial Critical OAR exact D0.03cc endpoint matching (OAR D_mean & gEUD_10 already done in cuBLAS by GEUDMomentLoss!)
+                # Restricting boolean gathers to Serial OARs cuts gathers 4x and eliminates slow OAR torch.median() sorts!
                 if self.oar_weight > 0.0 and (has_bits or has_idx):
-                    is_lung = False
-                    if torch.is_tensor(cond) and cond.ndim == 2 and cond.shape[1] >= 3:
-                        is_lung = bool(cond[b, 2].item() > 0.5)
-                    elif torch.is_tensor(prompt) and prompt.ndim == 2 and prompt.shape[1] >= 3:
-                        is_lung = bool(prompt[b, 2].item() >= 1.5)
-                    serial_set = LUNG_SERIAL_BITS if is_lung else HAN_SERIAL_BITS
+                    serial_bits = LUNG_SERIAL_BITS if is_lung_list[b] else HAN_SERIAL_BITS
 
                     if has_bits:
                         bits_b = batch["oar_bits"][b].to(device=dev, dtype=torch.int32)
                         if bits_b.ndim == 4:
                             bits_b = bits_b[0]
-                        # Chunked bit-count (6 bits/chunk -> <40 MB temp VRAM vs 408 MB unchunked!)
-                        counts = []
-                        for c0 in range(0, 30, 6):
-                            c1 = min(30, c0 + 6)
-                            counts.extend(((bits_b.unsqueeze(0) & bmasks[c0:c1]) != 0).flatten(1).sum(dim=1).tolist())
-                        for bit_k, nv in enumerate(counts):
+                        sb_idx = torch.tensor(serial_bits, device=dev, dtype=torch.long)
+                        # Single vectorized GPU count over ONLY serial bits -> 1 tiny sync, <15 MB temp VRAM!
+                        sb_masks = bmasks[sb_idx]
+                        # Chunk by 6 if > 6 serial bits
+                        c_parts = [((bits_b.unsqueeze(0) & sb_masks[c0 : c0 + 6]) != 0).flatten(1).sum(dim=1) for c0 in range(0, len(serial_bits), 6)]
+                        counts = torch.cat(c_parts, dim=0).tolist()
+                        for bit_k, nv in zip(serial_bits, counts):
                             if nv < self.min_vox:
                                 continue
                             m = (bits_b & (1 << bit_k)) != 0
                             pv = pb[m]
                             tv = tb[m]
                             k_top = max(1, min(nv, int(math.ceil(0.03 / vcc))))
-                            e_mean = (pv.mean() - tv.mean()).abs()
                             e_dmax = (self._d003cc(pv, k_top) - self._d003cc(tv, k_top)).abs()
-                            e_d50 = (torch.median(self._subsample(pv)) - torch.median(self._subsample(tv))).abs()
-                            if bit_k in serial_set:
-                                e_org = 0.25 * e_mean + 0.55 * e_dmax + 0.20 * e_d50
-                            else:
-                                e_org = 0.50 * e_mean + 0.25 * e_dmax + 0.25 * e_d50
-                            oar_err_sum = oar_err_sum + e_org
+                            e_mean = (pv.mean() - tv.mean()).abs()
+                            oar_err_sum = oar_err_sum + (0.75 * e_dmax + 0.25 * e_mean)
                             oar_cnt = oar_cnt + 1.0
                     else:
                         oidx = batch["oar_idx"][b]
                         if oidx.ndim == 4:
                             oidx = oidx[0]
-                        ids = [int(v) for v in torch.unique(oidx).tolist() if int(v) > 0]
-                        for cid_o in ids:
-                            m = oidx == cid_o
+                        for bit_k in serial_bits:
+                            m = oidx == (bit_k + 1)
                             nv = int(m.sum().item())
                             if nv < self.min_vox:
                                 continue
                             pv = pb[m]
                             tv = tb[m]
                             k_top = max(1, min(nv, int(math.ceil(0.03 / vcc))))
-                            e_mean = (pv.mean() - tv.mean()).abs()
                             e_dmax = (self._d003cc(pv, k_top) - self._d003cc(tv, k_top)).abs()
-                            e_d50 = (torch.median(self._subsample(pv)) - torch.median(self._subsample(tv))).abs()
-                            if (cid_o - 1) in serial_set:
-                                e_org = 0.25 * e_mean + 0.55 * e_dmax + 0.20 * e_d50
-                            else:
-                                e_org = 0.50 * e_mean + 0.25 * e_dmax + 0.25 * e_d50
-                            oar_err_sum = oar_err_sum + e_org
+                            e_mean = (pv.mean() - tv.mean()).abs()
+                            oar_err_sum = oar_err_sum + (0.75 * e_dmax + 0.25 * e_mean)
                             oar_cnt = oar_cnt + 1.0
 
             loss = p.new_zeros(())
