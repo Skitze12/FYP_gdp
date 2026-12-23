@@ -322,8 +322,23 @@ class Trainer:
     })
 
     # ------------------------------------------------------------------ loops
+    def _update_oar_id_dropout(self, epoch: int):
+        """Optional linear annealing of OneHotOAR.oar_id_dropout from start -> end over anneal_epochs."""
+        end_p = self.cfg.data.get("oar_id_dropout_end", None)
+        if end_p is None:
+            return
+        start_p = float(self.cfg.data.get("oar_id_dropout", 0.0))
+        end_p = float(end_p)
+        anneal_ep = max(1, int(self.cfg.data.get("oar_id_dropout_anneal_epochs", max(1, int(self.cfg.train.epochs) * 2 // 3))))
+        frac = min(1.0, max(0.0, float(epoch) / float(anneal_ep)))
+        cur_p = start_p + (end_p - start_p) * frac
+        for mod in self.raw_model.modules():
+            if hasattr(mod, "oar_id_dropout"):
+                mod.oar_id_dropout = cur_p
+
     def train_one_epoch(self, epoch):
         cfg, model = self.cfg, self.model
+        self._update_oar_id_dropout(epoch)
         if self.train_sampler is not None:
             self.train_sampler.set_epoch(epoch)
         model.train()

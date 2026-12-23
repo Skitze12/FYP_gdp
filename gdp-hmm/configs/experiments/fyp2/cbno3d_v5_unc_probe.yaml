@@ -1,0 +1,45 @@
+# CBNO-3D v5-Pareto Frozen-Backbone Direct beta-Laplacian NLL Uncertainty Probe (3 epochs, bit-identical dose!)
+_base_: [cbno3d_v5_pareto.yaml]
+
+data:
+  oar_id_dropout: 0.0
+  oar_id_dropout_end: 0.0
+
+model:
+  params:
+    use_unc_head: true
+    unc_mode: laplacian
+    unc_hidden: 24
+    detach_unc_backbone: true
+    deep_supervision: false
+    return_born_psi: false
+    pareto_drop_prob: 1.0            # Strictly neutral [0,0,0] while calibrating uncertainty head
+    checkpoint_mode: none
+
+train:
+  epochs: 3
+  max_epochs_this_run: 3
+  batch_size: 2
+  accum_steps: 1
+  lr: 1.5e-3
+  weight_decay: 1.0e-4
+  ema_decay: 0.99
+  trainable_prefixes: [unc_head]
+  scheduler:
+    name: cosine
+    warmup_epochs: 0.25
+    min_lr: 2.0e-5
+  amp: bf16
+  grad_clip: 1.0
+
+val:
+  every: 1
+  batch_size: 1
+  tta: none
+  metric: unc_auroc
+  mode: max
+  metrics: [dose_score_official, dose_score, unc_auroc, unc_spearman, unc_mean_m5, unc_p95_m5]
+  mask_export_body: true
+
+loss:
+  - {name: laplacian_uncertainty, weight: 1.0, key: unc_lap, params: {beta: 0.5, threshold: 0.5, bg_weight: 0.05}}

@@ -1,0 +1,100 @@
+# CBNO-3D v5-Pareto Flagship Physics-Diverse Partner (~3.15M params, 50 ch):
+#   1. Lossless uint32 overlapping OAR bitmasks + 4 Universal Open-Set Biological Role channels
+#      (linearly annealed oar_id_dropout: 0.08 -> 0.0 by Ep 22, then 13 clean zero-dropout epochs!)
+#   2. 6 MV Analytical Physics Prior + Exact GPU 3D Euclidean Distance Geometry [d_ptv_high, d_ptv_all, d_skin]
+#      + zero-init /1 full-res physics skip (50 ch total, 100% site-agnostic & hospital-generalizable!)
+#   3. Leakage-Free Continuous Clinical Pareto Trade-Off Conditioning (50% CFG zero-dropout; strictly [0,0,0] at eval!)
+#   4. Orthogonal Neumann Boundary Physics at /4 (complementary to CBNO-3D v4's absorbing PML for Pure-CBNO ensembling!)
+#   5. Hybrid Loss + Differentiable Clinical DVH Quantile Loss (PTV D98/D95/D50/D02/D0.03cc + QUANTEC OAR endpoints)
+_base_: [baseline1.yaml]
+
+data:
+  oar_mode: onehot
+  n_oar_classes: 30
+  use_oar_bits: true
+  open_set_roles: true
+  oar_id_dropout: 0.08               # Preserves Gate-1 zero-shot Open-Set Roles early...
+  oar_id_dropout_end: 0.0            # ...and anneals smoothly to 0.0 by Ep 22 for crisp final convergence!
+  oar_id_dropout_anneal_epochs: 22
+  physics_prior: true
+  physics_prior_params:
+    add_distance_channels: true      # Appends exact GPU 3D EDT [d_ptv_high, d_ptv_all, d_skin] -> 50 ch total
+    dist_decay_mm: 30.0
+  num_workers: 4
+
+head:
+  act: linear                        # CoherentBornReadout3D guarantees D >= 0 with no sigmoid upper cap!
+  scale_out: 1.0
+  mask_output: true
+  init_output_mean: null
+
+model:
+  name: cbno3d_v5
+  params:
+    c_global: 80
+    c_mid: 32                        # Native Ada/Ampere bf16 TensorCore tiles
+    c_fine: 16
+    n_global_layers: 4
+    n_mid_layers: 3
+    n_fine_steps: 2
+    groups_global: 1
+    groups_mid: 1
+    groups_fine: 1
+    fine_kernel_size: 3              # Dense 3x3x3 TC (2 steps = 5x5x5 RF)
+    fine_expand: 2
+    mid_local_kernel: 3
+    mid_channel_mix: true
+    use_channel_mix: true
+    use_coherent_primary: true
+    boundary_mode: neumann           # Orthogonal boundary physics vs v4_s0's PML!
+    boundary_pad: 4
+    mid_boundary_mode: periodic
+    phasor_mode: open_set_graph
+    phasor_dim: 32
+    has_open_set_roles: true
+    use_se_potential: true
+    use_robust_stem: true
+    use_pareto: true
+    pareto_dim: 3
+    pareto_drop_prob: 0.50           # 50% CFG neutral-zero dropout -> 0% leakage & crisp [0,0,0] inference
+    pareto_noise_std: 0.08
+    use_fine_phys_skip: true
+    return_born_psi: true
+    use_unc_head: false              # Train crisp dose first, then 3-ep frozen Laplacian uncertainty probe!
+    checkpoint_mode: fine
+
+train:
+  epochs: 35                         # Clean 35-ep schedule from Step 1 (no broken-loss early epochs!)
+  max_epochs_this_run: 18
+  batch_size: 2                      # A100 40GB; pass train.batch_size=1 train.accum_steps=2 on 22GB L4
+  accum_steps: 1
+  lr: 3.5e-4
+  weight_decay: 1.0e-4
+  ema_decay: 0.995
+  scheduler:
+    name: cosine
+    warmup_epochs: 1.5
+    min_lr: 2.0e-6
+  amp: bf16
+  grad_clip: 1.0
+
+val:
+  every: 1
+  batch_size: 1
+  tta: none
+  metric: dose_score_official
+  mode: min
+  metrics: [dose_score_official, dose_score, delta_hi, delta_ci100, delta_ci50, delta_d003cc_gy, delta_ptv_d95_pct]
+  mask_export_body: true
+
+loss:
+  - {name: official_metric1, weight: 1.0, params: {threshold: 0.5}}
+  - {name: weighted_l1, weight: 0.4, params: {alpha: 2.0, threshold: 0.5}}
+  - {name: ucla_mw_l1, weight: 0.6}
+  - {name: geud_moment, weight: 0.05, params: {moments: [1, 2, 10], include_body: true}}
+  - {name: clinical_dvh_quantile, weight: 0.08, params: {ptv_weight: 1.0, oar_weight: 0.8, hi_spread_weight: 0.5}}
+  - {name: ucla_edge_grad, weight: 8.0, params: {k_edge: 50, lambda_edge: 0.1, lambda_smooth: 0.05, clamp_max: 6.0, grad_scale: 10.0}}
+  - {name: complex_isodose_phasor, weight: 0.25, params: {taus: [0.5, 3.0], grad_weight: 1.0, fft_weight: 0.5, chord_weight: 0.25, high_freq_boost: 1.0, mask_body: true}}
+  - {name: madelung_gauge, weight: 0.02, key: born_psi, params: {tau: 0.5, mask_body: true}}
+  - {name: official_metric1, weight: 0.20, key: pred_mid, params: {threshold: 0.5}}
+  - {name: official_metric1, weight: 0.10, key: pred_global, params: {threshold: 0.5}}

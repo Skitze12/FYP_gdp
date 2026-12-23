@@ -25,7 +25,11 @@ def build_model(cfg, in_channels):
     oar_id_dropout = float(data.get("oar_id_dropout", 0.0)) if open_set_roles else 0.0
     n_roles = OneHotOAR.N_ROLE_CHANNELS if open_set_roles else 0
     use_phys = bool(data.get("physics_prior", False))
-    n_phys = PhysicsRayPrior3D.N_PHYS_CHANNELS if use_phys else 0
+    phys_kw = dict(data.get("physics_prior_params", {}) or {}) if use_phys else {}
+    n_phys = (
+        PhysicsRayPrior3D.N_PHYS_CHANNELS
+        + (PhysicsRayPrior3D.N_DIST_CHANNELS if phys_kw.get("add_distance_channels", False) else 0)
+    ) if use_phys else 0
     extra = (n_classes + n_roles - 1) if onehot else 0
     params.setdefault("in_channels", in_channels + extra + n_phys)
     params.setdefault("out_channels", 1)
@@ -40,13 +44,16 @@ def build_model(cfg, in_channels):
         if "beam_channel" in sig.parameters:
             params.setdefault("beam_channel", 5 + extra)
     if use_phys and "ray_channel" in sig.parameters:
-        # PhysicsRayPrior3D appends [rho_e, D_ray, D_scat, d_rad_mean] at the tail -> D_ray is at index (in_channels + extra + 1)
+        # PhysicsRayPrior3D appends [rho_e, D_ray, D_scat, d_rad_mean, ...] at the tail -> D_ray is at index (in_channels + extra + 1)
         params.setdefault("ray_channel", in_channels + extra + 1)
+    if use_phys and "phys_start_ch" in sig.parameters:
+        params.setdefault("phys_start_ch", in_channels + extra)
+    if use_phys and "n_phys_channels" in sig.parameters:
+        params.setdefault("n_phys_channels", n_phys)
     net = cls(**params)
     if onehot:
         net = OneHotOAR(net, n_classes, open_set_roles=open_set_roles, oar_id_dropout=oar_id_dropout)
     if use_phys:
-        phys_kw = dict(data.get("physics_prior_params", {}) or {})
         net = PhysicsRayPrior3D(net, **phys_kw)
     head = cfg.get("head", {}) or {}
     return ModelWithHead(net, bool(head.get("act_sigmoid", True)), float(head.get("scale_out", 1.0)),

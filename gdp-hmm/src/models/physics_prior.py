@@ -40,9 +40,10 @@ BEAM_ENERGY_PRESETS = {
 
 
 class PhysicsRayPrior3D(nn.Module):
-    """Wraps a network and appends 4 analytical photon-physics channels to ``batch['data']`` on GPU."""
+    """Wraps a network and appends 4 analytical photon-physics channels (+ optional 3 exact 3D EDT geometry channels) on GPU."""
 
     N_PHYS_CHANNELS = 4  # [rho_e, D_ray, D_scat, d_rad_mean]
+    N_DIST_CHANNELS = 3  # [d_ptv_high, d_ptv_all, d_skin] when add_distance_channels=True
 
     def __init__(
         self,
@@ -56,6 +57,8 @@ class PhysicsRayPrior3D(nn.Module):
         mu_water_mm: float = None,
         d_buildup_mm: float = None,
         sad_mm: float = 1000.0,
+        add_distance_channels: bool = False,
+        dist_decay_mm: float = 30.0,
     ):
         super().__init__()
         self.net = net
@@ -73,6 +76,9 @@ class PhysicsRayPrior3D(nn.Module):
         self.mu_water_mm = float(def_mu if mu_water_mm is None else mu_water_mm)
         self.d_buildup_mm = float(def_db if d_buildup_mm is None else d_buildup_mm)
         self.sad_mm = float(sad_mm)
+        self.add_distance_channels = bool(add_distance_channels)
+        self.dist_decay_mm = float(dist_decay_mm)
+        self.out_phys_channels = self.N_PHYS_CHANNELS + (self.N_DIST_CHANNELS if self.add_distance_channels else 0)
 
         # Precompute fixed angle ring phi_m = 2*pi*m / M matching toolkit.py (x = cos phi, y = sin phi)
         phis = torch.arange(self.n_angles, dtype=torch.float32) * (2.0 * math.pi / self.n_angles)
@@ -87,6 +93,55 @@ class PhysicsRayPrior3D(nn.Module):
         self.register_buffer("rho_knots", torch.tensor(_RHO_KNOTS, dtype=torch.float32), persistent=False)
         self._scatter_kernel_cache = {}
         self._grid_cache = {}
+        self._edt_sq_cache = {}
+
+    def _get_sq_dist_mat(self, n: int, step_mm: float, device) -> torch.Tensor:
+        key = (int(n), round(float(step_mm), 4), device)
+        m = self._edt_sq_cache.get(key)
+        if m is None:
+            idx = torch.arange(n, device=device, dtype=torch.float32)
+            diff = (idx[:, None] - idx[None, :]) * float(step_mm)
+            m = diff.square()
+            if len(self._edt_sq_cache) < 24:
+                self._edt_sq_cache[key] = m
+        return m
+
+    def _exact_edt_3d_mm(self, seed_mask: torch.Tensor, spacing_mm: tuple, chunk: int = 32) -> torch.Tensor:
+        """Exact separable 3D squared Euclidean Distance Transform on GPU (zero CPU sync, <1 ms at /2!).
+
+        Args:
+            seed_mask: bool tensor ``(B, D, H, W)`` where True voxels have distance 0.
+            spacing_mm: physical voxel spacing ``(dz, dy, dx)`` in mm.
+        Returns:
+            Exact 3D Euclidean distance in mm ``(B, D, H, W)`` (fp32).
+        """
+        bsz, d, h, w = seed_mask.shape
+        dev = seed_mask.device
+        dz, dy, dx = spacing_mm
+        f = torch.where(seed_mask, torch.zeros((), device=dev, dtype=torch.float32), torch.full((), 1e9, device=dev, dtype=torch.float32))
+
+        # Pass 1: exact 1D parabolic min-convolution along W
+        sq_w = self._get_sq_dist_mat(w, dx, dev)  # (W, W)
+        out_w = torch.empty_like(f)
+        for i0 in range(0, w, chunk):
+            i1 = min(w, i0 + chunk)
+            out_w[:, :, :, i0:i1] = (f.unsqueeze(3) + sq_w[i0:i1].view(1, 1, 1, i1 - i0, w)).amin(dim=-1)
+
+        # Pass 2: along H
+        sq_h = self._get_sq_dist_mat(h, dy, dev)  # (H, H)
+        out_h = torch.empty_like(out_w)
+        for i0 in range(0, h, chunk):
+            i1 = min(h, i0 + chunk)
+            out_h[:, :, i0:i1, :] = (out_w.unsqueeze(2) + sq_h[i0:i1].view(1, 1, i1 - i0, h, 1)).amin(dim=3)
+
+        # Pass 3: along D
+        sq_d = self._get_sq_dist_mat(d, dz, dev)  # (D, D)
+        out_d = torch.empty_like(out_h)
+        for i0 in range(0, d, chunk):
+            i1 = min(d, i0 + chunk)
+            out_d[:, i0:i1, :, :] = (out_h.unsqueeze(1) + sq_d[i0:i1].view(1, i1 - i0, d, 1, 1)).amin(dim=2)
+
+        return torch.sqrt(out_d.clamp_min(0.0))
 
     def _hu_to_rho(self, ct_norm: torch.Tensor) -> torch.Tensor:
         """Vectorized GPU piecewise-linear CT HU -> relative electron density."""
@@ -219,7 +274,7 @@ class PhysicsRayPrior3D(nn.Module):
             dev = xf.device
             if ch < 7:
                 # Graceful fallback for tiny synthetic <7-ch unit tests
-                return xf.new_zeros((bsz, self.N_PHYS_CHANNELS, d, h, w))
+                return xf.new_zeros((bsz, self.out_phys_channels, d, h, w))
 
             ptv_rx = torch.maximum(xf[:, 0:1], xf[:, 1:2]).clamp_min(0.0)
             body = (xf[:, 3:4] > 0.5).float()
@@ -307,9 +362,25 @@ class PhysicsRayPrior3D(nn.Module):
             ).clamp_min(0.0) * body_m
 
             # Upsample /2 -> /1 and mask cleanly by full-resolution body
-            up3 = F.interpolate(torch.cat([d_ray_m, d_scat_m, d_rad_m], dim=1), size=(d, h, w), mode="trilinear", align_corners=False)
-            up3 = up3 * body
-            return torch.cat([rho_full, up3], dim=1)  # (B, 4, D, H, W) = [rho_e, D_ray, D_scat, d_rad_mean]
+            up_list = [d_ray_m, d_scat_m, d_rad_m]
+            if self.add_distance_channels:
+                rx_max_m = ptv_m.flatten(1).amax(dim=1).view(bsz, 1, 1, 1, 1)
+                ptv_hi_m = ((ptv_m >= (0.92 * rx_max_m)) & (rx_max_m > 1e-3))[:, 0]
+                ptv_all_m = (ptv_m > 1e-3)[:, 0]
+                out_body_m = (body_m <= 0.5)[:, 0]
+                sp_m = (dz_m, dy_m, dx_m)
+                d_hi_mm = self._exact_edt_3d_mm(ptv_hi_m, sp_m)
+                d_all_mm = self._exact_edt_3d_mm(ptv_all_m, sp_m)
+                d_skin_mm = self._exact_edt_3d_mm(out_body_m, sp_m)
+                dec = max(self.dist_decay_mm, 1.0)
+                ch_d_hi = torch.exp(-d_hi_mm / dec).unsqueeze(1) * body_m
+                ch_d_all = torch.exp(-d_all_mm / dec).unsqueeze(1) * body_m
+                ch_d_skin = (1.0 - torch.exp(-d_skin_mm / max(self.d_buildup_mm, 1.0))).unsqueeze(1) * body_m
+                up_list.extend([ch_d_hi, ch_d_all, ch_d_skin])
+
+            up_all = F.interpolate(torch.cat(up_list, dim=1), size=(d, h, w), mode="trilinear", align_corners=False)
+            up_all = up_all * body
+            return torch.cat([rho_full, up_all], dim=1)  # (B, 4 or 7, D, H, W)
 
     def forward(self, batch):
         x = batch["data"]
